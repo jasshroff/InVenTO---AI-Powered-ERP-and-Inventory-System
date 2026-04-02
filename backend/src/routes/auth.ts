@@ -33,7 +33,7 @@ router.post('/login', async (req: AuthRequest, res: Response): Promise<void> => 
     const token = jwt.sign(
       { id: user._id, email: user.email, role: user.role, full_name: user.full_name, employee_id: user.employee_id },
       process.env.JWT_SECRET || 'invento_jwt_secret',
-      { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
+      { expiresIn: (process.env.JWT_EXPIRES_IN || '24h') as any }
     );
 
     res.json({

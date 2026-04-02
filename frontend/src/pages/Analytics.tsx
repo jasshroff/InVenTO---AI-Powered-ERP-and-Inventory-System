@@ -40,73 +40,28 @@ export default function Analytics() {
     } catch { /* fall through to demo data */ }
 
     setSalesTrends(fetchedTrends ?? {
-      monthly_sales: [
-        { month: 'Oct', revenue: 3200000, transactions: 48 },
-        { month: 'Nov', revenue: 4800000, transactions: 72 },
-        { month: 'Dec', revenue: 5600000, transactions: 85 },
-        { month: 'Jan', revenue: 4200000, transactions: 64 },
-        { month: 'Feb', revenue: 3900000, transactions: 58 },
-        { month: 'Mar', revenue: 4100000, transactions: 62 },
-      ],
-      top_categories: [
-        { name: 'Gold Necklaces', value: 35 },
-        { name: 'Gold Bangles', value: 22 },
-        { name: 'Diamond Rings', value: 18 },
-        { name: 'Silver Items', value: 15 },
-        { name: 'Others', value: 10 },
-      ],
+      monthly_sales: [],
+      top_categories: [],
     });
 
     setInventoryInsights(fetchedInsights ?? {
-      slow_moving: [
-        { item: 'Silver Anklets', days_in_stock: 120, stock: 15 },
-        { item: 'Gold Nose Pin', days_in_stock: 95, stock: 8 },
-        { item: 'Platinum Bracelet', days_in_stock: 88, stock: 3 },
-      ],
-      fast_moving: [
-        { item: 'Gold Mangalsutra', avg_days_sold: 5, sold_last_month: 12 },
-        { item: 'Diamond Tops', avg_days_sold: 7, sold_last_month: 9 },
-        { item: '22K Gold Chain', avg_days_sold: 8, sold_last_month: 8 },
-      ],
+      slow_moving: [],
+      fast_moving: [],
     });
 
     setRevenueForecast(fetchedForecast ?? {
-      next_month: 4500000,
-      growth_pct: 9.8,
-      total_customers: 342,
-      declining_months: ['Jun', 'Jul'],
+      next_month: 0,
+      growth_pct: 0,
+      total_customers: 0,
+      declining_months: [],
     });
 
     setSeasonalDemand(fetchedSeason ?? {
-      seasons: [
-        { month: 'Jan', bridal: 85, festive: 30, everyday: 60 },
-        { month: 'Feb', bridal: 70, festive: 65, everyday: 55 },
-        { month: 'Mar', bridal: 50, festive: 20, everyday: 50 },
-        { month: 'Apr', bridal: 95, festive: 90, everyday: 45 },
-        { month: 'May', bridal: 90, festive: 40, everyday: 55 },
-        { month: 'Jun', bridal: 40, festive: 15, everyday: 50 },
-        { month: 'Jul', bridal: 30, festive: 10, everyday: 45 },
-        { month: 'Aug', bridal: 50, festive: 55, everyday: 50 },
-        { month: 'Sep', bridal: 45, festive: 70, everyday: 50 },
-        { month: 'Oct', bridal: 85, festive: 95, everyday: 70 },
-        { month: 'Nov', bridal: 95, festive: 85, everyday: 75 },
-        { month: 'Dec', bridal: 90, festive: 60, everyday: 65 },
-      ],
-      upcoming_events: [
-        { event: 'Akshaya Tritiya', date: 'Apr 21, 2026', impact: 'very_high', suggestion: 'Stock up on 22K Gold chains, Mangalsutras, and Gold coins. Historically 3x spike in gold sales.' },
-        { event: 'Wedding Season Peak', date: 'Nov-Feb 2026', impact: 'very_high', suggestion: 'Bridal necklace sets, heavy bangles, and temple jewellery see 2.5x demand. Ensure at least 40% more bridal inventory.' },
-        { event: 'Dhanteras / Diwali', date: 'Oct 20-22, 2026', impact: 'high', suggestion: 'Gold coins, lightweight chains, and silver items. Many customers buy small gold items as gifts.' },
-        { event: 'Navratri', date: 'Oct 7-15, 2026', impact: 'medium', suggestion: 'Oxidized and silver jewellery popular. Consider stocking traditional choti items & silver-plated sets.' },
-      ],
+      seasons: [],
+      upcoming_events: [],
     });
 
-    setRecommendations(fetchedRecos.length > 0 ? fetchedRecos : [
-      { category: 'Bridal Necklace Sets', action: 'INCREASE STOCK', urgency: 'high', reason: 'Wedding season starting Nov. Historical data shows 2.8x demand. Current stock: 5 → Need: ~15 sets.', predicted_demand: '+180%' },
-      { category: '22K Gold Chains', action: 'INCREASE STOCK', urgency: 'high', reason: 'Akshaya Tritiya in April shows 3x spike in lightweight gold purchases.', predicted_demand: '+200%' },
-      { category: 'Silver Anklets', action: 'REDUCE ORDERS', urgency: 'medium', reason: '15 items sitting for 120+ days. Consider discounting or melting.', predicted_demand: '-40%' },
-      { category: 'Diamond Tops', action: 'MAINTAIN', urgency: 'low', reason: 'Consistent demand year-round. Current inventory optimal.', predicted_demand: '+10%' },
-      { category: 'Temple Jewellery', action: 'INCREASE STOCK', urgency: 'medium', reason: 'Navratri season approaching. Popular during Oct festival period.', predicted_demand: '+120%' },
-    ]);
+    setRecommendations(fetchedRecos.length > 0 ? fetchedRecos : []);
 
     setLoading(false);
   };

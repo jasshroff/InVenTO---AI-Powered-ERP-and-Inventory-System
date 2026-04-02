@@ -60,6 +60,7 @@ export default function Sidebar() {
                   key={item.path}
                   className={`nav-item ${location.pathname === item.path ? 'active' : ''}`}
                   onClick={() => navigate(item.path)}
+                  title={collapsed ? item.label : undefined}
                 >
                   <item.icon className="nav-icon" />
                   <span className="nav-label">{item.label}</span>
@@ -76,10 +77,14 @@ export default function Sidebar() {
       </nav>
 
       <div className="sidebar-footer">
-        <button className="sidebar-toggle" onClick={() => {
-          setCollapsed(!collapsed);
-          document.querySelector('.main-content')?.classList.toggle('collapsed');
-          document.querySelector('.topbar')?.classList.toggle('collapsed');
+        <button className="sidebar-toggle" title={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => {
+          const newCollapsed = !collapsed;
+          setCollapsed(newCollapsed);
+          if (newCollapsed) {
+            document.body.setAttribute('data-sidebar-collapsed', 'true');
+          } else {
+            document.body.removeAttribute('data-sidebar-collapsed');
+          }
         }}>
           {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
         </button>

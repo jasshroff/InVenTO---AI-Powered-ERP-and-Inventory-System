@@ -22,11 +22,7 @@ export default function Staff() {
       const res = await staffAPI.list();
       setStaff(res.data.staff);
     } catch {
-      setStaff([
-        { id: '1', employee_id: 'EMP001', full_name: 'Admin User', email: 'admin@invento.com', phone: '9876543210', role: 'admin', is_active: true, last_login: '2026-03-15T10:30:00Z' },
-        { id: '2', employee_id: 'EMP002', full_name: 'Rajesh Manager', email: 'rajesh@invento.com', phone: '9876543211', role: 'manager', is_active: true, last_login: '2026-03-15T09:00:00Z' },
-        { id: '3', employee_id: 'EMP003', full_name: 'Priya Sales', email: 'priya@invento.com', phone: '9876543212', role: 'salesperson', is_active: true, last_login: '2026-03-14T18:00:00Z' },
-      ]);
+      setStaff([]);
     } finally { setLoading(false); }
   };
 

@@ -8,10 +8,13 @@ export default function Dashboard() {
   const [stats, setStats] = useState<any>(null);
   const [activity, setActivity] = useState<any[]>([]);
   const [monthlySales, setMonthlySales] = useState<any[]>([]);
+  const [currentTime, setCurrentTime] = useState(new Date());
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     loadData();
+    const timer = setInterval(() => setCurrentTime(new Date()), 1000);
+    return () => clearInterval(timer);
   }, []);
 
   const loadData = async () => {
@@ -24,32 +27,18 @@ export default function Dashboard() {
       setActivity(statsRes.data.recent_activity || []);
       setMonthlySales(salesRes.data.monthly_sales || []);
     } catch {
-      // Demo data when backend is offline
+      // No data available — backend is offline
       setStats({
-        inventory: { total: 1245, available: 892 },
-        customers: { total: 3421 },
-        invoices: { total: 8734, today: 12 },
-        revenue: { total: 45872340, today: 324500, this_month: 8745200 },
-        gold_stock: { count: 623, weight: 4521.5 },
-        silver_stock: { count: 269, weight: 12340.8 },
-        pending_alerts: 7,
+        inventory: { total: 0, available: 0 },
+        customers: { total: 0 },
+        invoices: { total: 0, today: 0 },
+        revenue: { total: 0, today: 0, this_month: 0 },
+        gold_stock: { count: 0, weight: 0 },
+        silver_stock: { count: 0, weight: 0 },
+        pending_alerts: 0,
       });
-      setMonthlySales([
-        { month: '2025-07', total_revenue: 5234000, gold_revenue: 3980000, silver_revenue: 1254000 },
-        { month: '2025-08', total_revenue: 6120000, gold_revenue: 4650000, silver_revenue: 1470000 },
-        { month: '2025-09', total_revenue: 7845000, gold_revenue: 5920000, silver_revenue: 1925000 },
-        { month: '2025-10', total_revenue: 8234000, gold_revenue: 6200000, silver_revenue: 2034000 },
-        { month: '2025-11', total_revenue: 9120000, gold_revenue: 7100000, silver_revenue: 2020000 },
-        { month: '2025-12', total_revenue: 11450000, gold_revenue: 8800000, silver_revenue: 2650000 },
-        { month: '2026-01', total_revenue: 7654000, gold_revenue: 5900000, silver_revenue: 1754000 },
-        { month: '2026-02', total_revenue: 8234000, gold_revenue: 6200000, silver_revenue: 2034000 },
-        { month: '2026-03', total_revenue: 8745200, gold_revenue: 6720000, silver_revenue: 2025200 },
-      ]);
-      setActivity([
-        { id: '1', user_name: 'Rajesh M.', action: 'invoice_create', description: 'Created invoice SGVJ/2603/0012 - ₹1,24,500', created_at: new Date().toISOString() },
-        { id: '2', user_name: 'Priya S.', action: 'inventory_add', description: 'Added Gold Necklace 22K (GN-0098)', created_at: new Date(Date.now() - 3600000).toISOString() },
-        { id: '3', user_name: 'Admin', action: 'customer_add', description: 'Added customer Ramesh Patel', created_at: new Date(Date.now() - 7200000).toISOString() },
-      ]);
+      setMonthlySales([]);
+      setActivity([]);
     } finally {
       setLoading(false);
     }
@@ -84,6 +73,22 @@ export default function Dashboard() {
     <>
       <Topbar title="Dashboard" />
       <div className="page-container">
+        {/* Real-time Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 28 }}>
+          <div>
+            <h2 style={{ fontSize: '1.5rem', color: 'var(--text-primary)', marginBottom: 4, fontFamily: 'Inter, sans-serif', fontWeight: 600 }}>Overview</h2>
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Here's what's happening in your store today.</p>
+          </div>
+          <div style={{ textAlign: 'right' }}>
+            <div style={{ fontSize: '1.75rem', color: 'var(--gold-400)', fontFamily: 'monospace', fontWeight: 600, letterSpacing: 1, lineHeight: 1.1 }}>
+              {currentTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+            </div>
+            <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem', textTransform: 'uppercase', letterSpacing: 0.5, marginTop: 4 }}>
+              {currentTime.toLocaleDateString('en-IN', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
+            </div>
+          </div>
+        </div>
+
         {/* KPI Cards */}
         <div className="kpi-grid">
           <div className="kpi-card">

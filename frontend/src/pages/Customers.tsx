@@ -25,11 +25,7 @@ export default function Customers() {
       const res = await customerAPI.list({ search });
       setCustomers(res.data.customers);
     } catch {
-      setCustomers([
-        { _id: '1', customer_code: 'CUST-001', full_name: 'Ramesh Patel', phone: '9876543210', email: 'ramesh@email.com', city: 'Ahmedabad', state: 'Gujarat', total_purchases: 542000, loyalty_points: 542, date_of_birth: '1985-06-15', anniversary: '2010-11-22' },
-        { _id: '2', customer_code: 'CUST-002', full_name: 'Sunita Shah', phone: '9876543211', email: 'sunita@email.com', city: 'Surat', state: 'Gujarat', total_purchases: 328000, loyalty_points: 328, date_of_birth: '1990-03-08', anniversary: '2015-02-14' },
-        { _id: '3', customer_code: 'CUST-003', full_name: 'Dharmesh Joshi', phone: '9876543212', email: '', city: 'Ahmedabad', state: 'Gujarat', total_purchases: 95000, loyalty_points: 95, date_of_birth: '', anniversary: '' },
-      ]);
+      setCustomers([]);
     } finally { setLoading(false); }
   };
 

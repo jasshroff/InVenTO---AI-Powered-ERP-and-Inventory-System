@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import Topbar from '../components/Layout/Topbar';
 import { messagingAPI } from '../services/api';
-import { Send, MessageSquare, Phone, Users, CheckCircle, XCircle, Clock, Plus, Zap } from 'lucide-react';
+import { Send, MessageSquare, Phone, Users, CheckCircle, XCircle, Clock, Plus, Zap, Megaphone } from 'lucide-react';
 
 export default function Messaging() {
   const [campaigns, setCampaigns] = useState<any[]>([]);
@@ -27,27 +27,9 @@ export default function Messaging() {
       setSegments(segRes.data.segments);
       setTemplates(tempRes.data.templates);
     } catch {
-      // Demo data
-      setCampaigns([
-        { _id: '1', campaign_name: 'Akshaya Tritiya Offer', channel: 'whatsapp', segment: 'all', total_recipients: 3421, sent_count: 3380, delivered_count: 3210, failed_count: 41, status: 'completed', createdAt: '2026-03-20T10:00:00Z', created_by_name: 'Admin' },
-        { _id: '2', campaign_name: 'Birthday Wishes - March', channel: 'sms', segment: 'birthday', total_recipients: 45, sent_count: 45, delivered_count: 42, failed_count: 3, status: 'completed', createdAt: '2026-03-01T08:00:00Z', created_by_name: 'Admin' },
-        { _id: '3', campaign_name: 'New Bridal Collection', channel: 'whatsapp', segment: 'high_value', total_recipients: 180, sent_count: 0, delivered_count: 0, failed_count: 0, status: 'draft', createdAt: '2026-03-24T14:00:00Z', created_by_name: 'Rajesh M.' },
-      ]);
-      setSegments([
-        { id: 'all', name: 'All Customers', count: 3421 },
-        { id: 'buyers', name: 'Previous Buyers', count: 2156 },
-        { id: 'high_value', name: 'High Value (₹5L+)', count: 180 },
-        { id: 'birthday', name: 'Birthday This Month', count: 45 },
-        { id: 'anniversary', name: 'Anniversary This Month', count: 32 },
-      ]);
-      setTemplates([
-        { id: 'festive', name: 'Festive Offer', body: '🪔 Namaste {name}! Celebrate this festive season with exclusive offers at SGVJ. Flat 20% off on making charges. Visit us today!' },
-        { id: 'wedding', name: 'Wedding Season', body: '💍 Dear {name}, Wedding season is here! Explore our stunning bridal collection — Necklaces, Bangles, Mangalsutra & more.' },
-        { id: 'birthday', name: 'Birthday Wishes', body: '🎂 Happy Birthday {name}! Wishing you a sparkling year ahead. Enjoy special 15% off on your birthday purchase at SGVJ.' },
-        { id: 'anniversary', name: 'Anniversary Wishes', body: '💕 Happy Anniversary {name}! Celebrate your special day with a gift that lasts forever.' },
-        { id: 'new_arrival', name: 'New Arrivals', body: '✨ Hi {name}! Check out our latest collection of jewellery. Fresh designs, competitive rates. Visit us!' },
-        { id: 'rate_update', name: 'Gold Rate Update', body: "📊 Today's Rate — 22K Gold: ₹{gold_rate}/g | Silver 925: ₹{silver_rate}/g. Best rates at SGVJ!" },
-      ]);
+      setCampaigns([]);
+      setSegments([]);
+      setTemplates([]);
     } finally { setLoading(false); }
   };
 
@@ -90,33 +72,39 @@ export default function Messaging() {
     <>
       <Topbar title="Messaging" />
       <div className="page-container">
-        {/* Segment KPI Cards */}
-        <div className="kpi-grid" style={{ gridTemplateColumns: 'repeat(5, 1fr)', marginBottom: 24 }}>
-          {segments.map(seg => (
-            <div key={seg.id} className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => { setForm({ ...form, segment: seg.id }); setShowCreate(true); }}>
-              <div className="kpi-header">
-                <span className="kpi-label">{seg.name}</span>
-                <div className="kpi-icon gold"><Users size={16} /></div>
-              </div>
-              <div className="kpi-value" style={{ fontSize: '1.8rem' }}>{seg.count.toLocaleString()}</div>
-              <div className="kpi-sub">
-                <span style={{ fontSize: '0.75rem', color: 'var(--gold-400)', cursor: 'pointer' }}>
-                  <Send size={10} /> Send Campaign →
-                </span>
-              </div>
-            </div>
-          ))}
-        </div>
 
-        {/* Campaigns List */}
-        <div className="filter-bar">
-          <h3 style={{ fontFamily: 'Inter, sans-serif', letterSpacing: 0 }}>Campaign History</h3>
+        {/* Segment KPI Cards — only render when data exists */}
+        {segments.length > 0 && (
+          <div className="kpi-grid" style={{ gridTemplateColumns: `repeat(${Math.min(segments.length, 5)}, 1fr)`, marginBottom: 28 }}>
+            {segments.map(seg => (
+              <div key={seg.id} className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => { setForm({ ...form, segment: seg.id }); setShowCreate(true); }}>
+                <div className="kpi-header">
+                  <span className="kpi-label">{seg.name}</span>
+                  <div className="kpi-icon gold"><Users size={16} /></div>
+                </div>
+                <div className="kpi-value" style={{ fontSize: '1.8rem' }}>{seg.count.toLocaleString()}</div>
+                <div className="kpi-sub">
+                  <span style={{ fontSize: '0.75rem', color: 'var(--gold-400)', cursor: 'pointer' }}>
+                    <Send size={10} /> Send Campaign →
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Action Bar */}
+        <div className="filter-bar" style={{ marginBottom: 20 }}>
+          <h3 style={{ fontFamily: 'Inter, sans-serif', letterSpacing: 0, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Megaphone size={18} style={{ color: 'var(--gold-400)' }} /> Campaign History
+          </h3>
           <div style={{ flex: 1 }} />
           <button className="btn btn-primary" onClick={() => { setForm({ campaign_name: '', channel: 'whatsapp', segment: 'all', message_body: '', template: '' }); setSelectedTemplate(null); setShowCreate(true); }}>
             <Plus size={16} /> New Campaign
           </button>
         </div>
 
+        {/* Campaigns Table */}
         <div className="data-table-container">
           <table className="data-table">
             <thead>
@@ -130,7 +118,14 @@ export default function Messaging() {
                 <tr key={i}><td colSpan={9}><div className="skeleton" style={{ height: 20, margin: '4px 0' }} /></td></tr>
               )) : campaigns.length === 0 ? (
                 <tr><td colSpan={9}>
-                  <div className="empty-state"><MessageSquare className="empty-icon" /><h3>No Campaigns</h3><p>Create your first campaign</p></div>
+                  <div className="empty-state" style={{ padding: '60px 20px' }}>
+                    <MessageSquare className="empty-icon" style={{ width: 56, height: 56, marginBottom: 20 }} />
+                    <h3>No Campaigns Yet</h3>
+                    <p style={{ marginBottom: 20, maxWidth: 360 }}>Send your first WhatsApp or SMS campaign to engage customers with offers, updates, and reminders.</p>
+                    <button className="btn btn-primary" onClick={() => { setForm({ campaign_name: '', channel: 'whatsapp', segment: 'all', message_body: '', template: '' }); setSelectedTemplate(null); setShowCreate(true); }}>
+                      <Plus size={16} /> Create First Campaign
+                    </button>
+                  </div>
                 </td></tr>
               ) : campaigns.map(c => (
                 <tr key={c._id}>
@@ -184,27 +179,31 @@ export default function Messaging() {
                   </div>
                 </div>
 
-                <div className="form-group">
-                  <label className="form-label">Customer Segment</label>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    {segments.map(seg => (
-                      <button key={seg.id} className={`btn btn-sm ${form.segment === seg.id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setForm({ ...form, segment: seg.id })}>
-                        {seg.name} ({seg.count})
-                      </button>
-                    ))}
+                {segments.length > 0 && (
+                  <div className="form-group">
+                    <label className="form-label">Customer Segment</label>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {segments.map(seg => (
+                        <button key={seg.id} className={`btn btn-sm ${form.segment === seg.id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setForm({ ...form, segment: seg.id })}>
+                          {seg.name} ({seg.count})
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
-                <div className="form-group">
-                  <label className="form-label">Message Templates</label>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    {templates.map(t => (
-                      <button key={t.id} className={`btn btn-sm ${selectedTemplate?.id === t.id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => selectTemplate(t)}>
-                        <Zap size={12} /> {t.name}
-                      </button>
-                    ))}
+                {templates.length > 0 && (
+                  <div className="form-group">
+                    <label className="form-label">Message Templates</label>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {templates.map(t => (
+                        <button key={t.id} className={`btn btn-sm ${selectedTemplate?.id === t.id ? 'btn-primary' : 'btn-secondary'}`} onClick={() => selectTemplate(t)}>
+                          <Zap size={12} /> {t.name}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="form-group">
                   <label className="form-label">Message Body *</label>

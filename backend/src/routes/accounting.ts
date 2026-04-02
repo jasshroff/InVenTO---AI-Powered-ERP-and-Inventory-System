@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
-const Account = lazy(() => import('../models/Account'));
-const Invoice = lazy(() => import('../models/Invoice'));
+import Account from '../models/Account';
+import Invoice from '../models/Invoice';
 
 import { AuthRequest, authenticate, authorize } from '../middleware/auth';
 
@@ -42,8 +42,8 @@ router.get('/daybook', authenticate, authorize('admin', 'manager'), async (_req:
 
     const entries = await Account.find({ date: { $gte: today, $lt: tomorrow } }).sort({ createdAt: -1 });
 
-    const totalDebit = entries.reduce((sum, e) => sum + e.debit, 0);
-    const totalCredit = entries.reduce((sum, e) => sum + e.credit, 0);
+    const totalDebit = entries.reduce((sum: any, e: any) => sum + e.debit, 0);
+    const totalCredit = entries.reduce((sum: any, e: any) => sum + e.credit, 0);
 
     res.json({ entries, summary: { total_debit: totalDebit, total_credit: totalCredit, net: totalCredit - totalDebit } });
   } catch (error) {
@@ -64,8 +64,8 @@ router.get('/cashbook', authenticate, authorize('admin', 'manager'), async (req:
     }
 
     const entries = await Account.find(filter).sort({ date: -1 });
-    const totalIn = entries.reduce((sum, e) => sum + e.credit, 0);
-    const totalOut = entries.reduce((sum, e) => sum + e.debit, 0);
+    const totalIn = entries.reduce((sum: any, e: any) => sum + e.credit, 0);
+    const totalOut = entries.reduce((sum: any, e: any) => sum + e.debit, 0);
 
     res.json({ entries, summary: { cash_in: totalIn, cash_out: totalOut, balance: totalIn - totalOut } });
   } catch (error) {
@@ -112,8 +112,8 @@ router.get('/pnl', authenticate, authorize('admin', 'manager'), async (req: Auth
       { $sort: { '_id.month': 1 } },
     ]);
 
-    const income = summary.filter(s => ['sale', 'receipt'].includes(s._id)).reduce((sum, s) => sum + s.total_credit, 0);
-    const expenses = summary.filter(s => ['purchase', 'expense', 'payment'].includes(s._id)).reduce((sum, s) => sum + s.total_debit, 0);
+    const income = summary.filter((s: any) => ['sale', 'receipt'].includes(s._id)).reduce((sum: any, s: any) => sum + s.total_credit, 0);
+    const expenses = summary.filter((s: any) => ['purchase', 'expense', 'payment'].includes(s._id)).reduce((sum: any, s: any) => sum + s.total_debit, 0);
 
     res.json({
       summary,

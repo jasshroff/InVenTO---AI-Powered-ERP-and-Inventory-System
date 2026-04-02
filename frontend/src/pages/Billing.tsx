@@ -29,11 +29,7 @@ export default function Billing() {
       const res = await billingAPI.list(params);
       setInvoices(res.data.invoices);
     } catch {
-      setInvoices([
-        { _id: '1', invoice_number: 'SGVJ/2503/0001', invoice_date: '2026-03-15', customer_name: 'Ramesh Patel', billing_type: 'sale', gold_subtotal: 290000, silver_subtotal: 0, subtotal: 290000, cgst_amount: 4350, sgst_amount: 4350, grand_total: 298700, payment_mode: 'upi', payment_status: 'paid' },
-        { _id: '2', invoice_number: 'APR/2503/0001', invoice_date: '2026-03-16', customer_name: 'Sunita Shah', billing_type: 'approval', gold_subtotal: 185000, silver_subtotal: 0, subtotal: 185000, cgst_amount: 2775, sgst_amount: 2775, grand_total: 190550, payment_mode: 'cash', payment_status: 'approval', approval_status: 'pending' },
-        { _id: '3', invoice_number: 'SGVJ/2503/0002', invoice_date: '2026-03-14', customer_name: 'Dharmesh Joshi', billing_type: 'sale', gold_subtotal: 0, silver_subtotal: 33000, subtotal: 33000, cgst_amount: 495, sgst_amount: 495, grand_total: 33990, payment_mode: 'cash', payment_status: 'paid' },
-      ]);
+      setInvoices([]);
     } finally { setLoading(false); }
   };
 
@@ -45,14 +41,8 @@ export default function Billing() {
       setCustomers(custRes.data.customers);
       setInventoryItems(invRes.data.items);
     } catch {
-      setCustomers([
-        { _id: '1', customer_code: 'CUST-001', full_name: 'Ramesh Patel', phone: '9876543210' },
-        { _id: '2', customer_code: 'CUST-002', full_name: 'Sunita Shah', phone: '9876543211' },
-      ]);
-      setInventoryItems([
-        { _id: '1', item_code: 'GN-001', category: 'gold', item_name: 'Traditional Gold Necklace', huid: 'HU12345678', purity: '22K', gross_weight: 45.5, net_weight: 42.3, making_charge: 850, making_charge_type: 'per_gram', metal_rate: 6250, stone_weight: 0, stone_value: 0 },
-        { _id: '3', item_code: 'SB-001', category: 'silver', item_name: 'Silver Antique Bangle Set', huid: '', purity: '925', gross_weight: 120, net_weight: 118.5, making_charge: 35, making_charge_type: 'per_gram', metal_rate: 82, stone_weight: 0, stone_value: 0 },
-      ]);
+      setCustomers([]);
+      setInventoryItems([]);
     }
     setBillItems([]);
     setDiscount(0);

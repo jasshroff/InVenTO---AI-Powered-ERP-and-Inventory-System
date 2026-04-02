@@ -15,7 +15,7 @@ export const connectDB = async (): Promise<void> => {
   }
 };
 
-mongoose.connection.on('error', (err) => {
+mongoose.connection.on('error', (err: any) => {
   console.error('MongoDB connection error:', err);
 });
 

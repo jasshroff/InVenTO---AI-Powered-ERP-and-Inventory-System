@@ -23,9 +23,9 @@ const Messaging = lazy(() => import('./pages/Messaging'));
 
 
 
-// Protected Route Wrapper
-const ProtectedRoute = ({ allowedRoles }: { allowedRoles?: string[] }) => {
-  const { isAuthenticated, user, loading } = useSelector((state: RootState) => state.auth);
+// Auth Check Wrapper
+const AuthRoute = () => {
+  const { isAuthenticated, loading } = useSelector((state: RootState) => state.auth);
 
   if (loading) {
     return (
@@ -35,21 +35,25 @@ const ProtectedRoute = ({ allowedRoles }: { allowedRoles?: string[] }) => {
     );
   }
 
-  if (!isAuthenticated) return <Navigate to="/login" replace />;
-
-  if (allowedRoles && user && !allowedRoles.includes(user.role)) {
-    return <Navigate to="/" replace />;
-  }
-
-  return (
-    <div className="app-layout">
-      <Sidebar />
-      <div className="main-content">
-        <Outlet />
-      </div>
-    </div>
-  );
+  return isAuthenticated ? <Outlet /> : <Navigate to="/login" replace />;
 };
+
+// Role Check Wrapper
+const RoleRoute = ({ allowedRoles }: { allowedRoles: string[] }) => {
+  const { user } = useSelector((state: RootState) => state.auth);
+  if (user && !allowedRoles.includes(user.role)) return <Navigate to="/" replace />;
+  return <Outlet />;
+};
+
+// Layout Wrapper
+const AppLayoutWrapper = () => (
+  <div className="app-layout">
+    <Sidebar />
+    <div className="main-content">
+      <Outlet />
+    </div>
+  </div>
+);
 
 export default function App() {
   return (
@@ -63,26 +67,28 @@ export default function App() {
         <Routes>
           <Route path="/login" element={<Login />} />
           
-          {/* Main App Routes */}
-          <Route element={<ProtectedRoute />}>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/inventory" element={<Inventory />} />
-            <Route path="/customers" element={<Customers />} />
-            <Route path="/billing" element={<Billing />} />
-            <Route path="/tags" element={<Tags />} />
+          {/* Protected Routes that need Auth */}
+          <Route element={<AuthRoute />}>
             
-            {/* Admin / Manager Only */}
-            <Route element={<ProtectedRoute allowedRoles={['admin', 'manager']} />}>
-              <Route path="/staff" element={<Staff />} />
-              <Route path="/analytics" element={<Analytics />} />
-              <Route path="/accounting" element={<Accounting />} />
-              <Route path="/messaging" element={<Messaging />} />
-              <Route path="/settings" element={<div className="page-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', flexDirection: 'column', gap: 20, color: 'var(--text-muted)' }}><Settings size={64} style={{ opacity: 0.2 }}/><h2>Settings Configuration</h2><p>System settings panel under development.</p></div>} />
+            {/* Standard App Pages with Sidebar Layout */}
+            <Route element={<AppLayoutWrapper />}>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/inventory" element={<Inventory />} />
+              <Route path="/customers" element={<Customers />} />
+              <Route path="/billing" element={<Billing />} />
+              <Route path="/tags" element={<Tags />} />
+              
+              {/* Admin / Manager Only with Sidebar Layout */}
+              <Route element={<RoleRoute allowedRoles={['admin', 'manager']} />}>
+                <Route path="/staff" element={<Staff />} />
+                <Route path="/analytics" element={<Analytics />} />
+                <Route path="/accounting" element={<Accounting />} />
+                <Route path="/messaging" element={<Messaging />} />
+                <Route path="/settings" element={<div className="page-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', flexDirection: 'column', gap: 20, color: 'var(--text-muted)' }}><Settings size={64} style={{ opacity: 0.2 }}/><h2>Settings Configuration</h2><p>System settings panel under development.</p></div>} />
+              </Route>
             </Route>
-          </Route>
 
-          {/* Special Print Routes (No Sidebar) */}
-          <Route element={<ProtectedRoute />}>
+            {/* Special Print Routes (NO Sidebar Layout) */}
             <Route path="/invoice/:id" element={<InvoicePrint />} />
           </Route>
           

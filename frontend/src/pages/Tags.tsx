@@ -20,11 +20,7 @@ export default function Tags() {
       const res = await tagAPI.list();
       setTags(res.data.tags);
     } catch {
-      setTags([
-        { id: '1', tag_number: 'SGVJ-GN-M4X2-A1B2', item_code: 'GN-001', item_name: 'Traditional Gold Necklace', category: 'gold', purity: '22K', gross_weight: 45.5, net_weight: 42.3, huid: 'HU12345678', metal_rate: 6250, making_charge: 850, selling_price: 290000, printed: true },
-        { id: '2', tag_number: 'SGVJ-GR-K9P1-C3D4', item_code: 'GR-002', item_name: 'Diamond Studded Ring', category: 'gold', purity: '18K', gross_weight: 8.2, net_weight: 6.8, huid: 'HU12345679', metal_rate: 4800, making_charge: 1200, selling_price: 48000, printed: false },
-        { id: '3', tag_number: 'SGVJ-SB-Z7W5-E5F6', item_code: 'SB-001', item_name: 'Silver Antique Bangle Set', category: 'silver', purity: '925', gross_weight: 120, net_weight: 118.5, huid: '', metal_rate: 82, making_charge: 35, selling_price: 16500, printed: false },
-      ]);
+      setTags([]);
     } finally { setLoading(false); }
   };
 
@@ -33,10 +29,7 @@ export default function Tags() {
       const res = await inventoryAPI.list({ is_sold: false });
       setInventoryItems(res.data.items);
     } catch {
-      setInventoryItems([
-        { id: '4', item_code: 'GE-003', item_name: 'Jhumka Earrings 22K', category: 'gold' },
-        { id: '5', item_code: 'GP-004', item_name: 'Lakshmi Pendant', category: 'gold' },
-      ]);
+      setInventoryItems([]);
     }
     setSelectedItems([]);
     setShowGenerate(true);
