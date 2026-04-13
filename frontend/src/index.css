@@ -1078,6 +1078,12 @@ body[data-sidebar-collapsed="true"] .topbar {
   padding-right: 40px;
 }
 
+.form-select option {
+  background-color: var(--bg-panels);
+  color: var(--text-pure);
+}
+
+
 .form-group {
   margin-bottom: 24px;
 }
@@ -1651,11 +1657,13 @@ body[data-sidebar-collapsed="true"] .topbar {
 input[type="number"]::-webkit-inner-spin-button,
 input[type="number"]::-webkit-outer-spin-button {
   -webkit-appearance: none;
+  appearance: none;
   margin: 0;
 }
 
 input[type="number"] {
   -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 /* Focus-visible for keyboard accessibility */

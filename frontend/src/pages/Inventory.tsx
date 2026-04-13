@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
 import { inventoryAPI } from '../services/api';
 import { Plus, Search, Edit, Eye, Tag, Package } from 'lucide-react';
@@ -180,7 +181,7 @@ export default function Inventory() {
         </div>
 
         {/* Add/Edit Modal */}
-        {showModal && (
+        {showModal && createPortal(
           <div className="modal-overlay" onClick={() => setShowModal(false)}>
             <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 800 }}>
               <div className="modal-header">
@@ -246,22 +247,9 @@ export default function Inventory() {
                     <label className="form-label">Stone Weight</label>
                     <input className="form-input" type="number" step="0.001" value={form.stone_weight} onChange={e => setForm({...form, stone_weight: e.target.value})} />
                   </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
+                  <div className="form-group" style={{ gridColumn: 'span 6', marginBottom: 0 }}>
                     <label className="form-label">Stone Value (₹)</label>
                     <input className="form-input" type="number" value={form.stone_value} onChange={e => setForm({...form, stone_value: e.target.value})} />
-                  </div>
-
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Making Charge</label>
-                    <input className="form-input" type="number" value={form.making_charge} onChange={e => setForm({...form, making_charge: e.target.value})} />
-                  </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Cost Price (₹) *</label>
-                    <input className="form-input" type="number" value={form.cost_price} onChange={e => setForm({...form, cost_price: e.target.value})} />
-                  </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Selling Price</label>
-                    <input className="form-input" type="number" value={form.selling_price} onChange={e => setForm({...form, selling_price: e.target.value})} />
                   </div>
                   <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
                     <label className="form-label">Quantity</label>
@@ -283,7 +271,8 @@ export default function Inventory() {
                 <button className="btn btn-primary" onClick={handleSave}>{editItem ? 'Update' : 'Add Item'}</button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
     </>

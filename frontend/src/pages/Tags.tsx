@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
 import { tagAPI, inventoryAPI } from '../services/api';
 import { Tag, Printer, Plus, Check } from 'lucide-react';
@@ -92,7 +93,7 @@ export default function Tags() {
             </div>
 
             {/* Generate Modal */}
-            {showGenerate && (
+            {showGenerate && createPortal(
               <div className="modal-overlay" onClick={() => setShowGenerate(false)}>
                 <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 600 }}>
                   <div className="modal-header">
@@ -127,7 +128,8 @@ export default function Tags() {
                     </button>
                   </div>
                 </div>
-              </div>
+              </div>,
+              document.body
             )}
           </>
         ) : (

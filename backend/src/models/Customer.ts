@@ -27,7 +27,7 @@ const CustomerSchema = new Schema<ICustomer>({
   email: { type: String, default: '' },
   address: { type: String, default: '' },
   city: { type: String, default: '' },
-  state: { type: String, default: 'Gujarat' },
+  state: { type: String, default: '' },
   pincode: { type: String, default: '' },
   gst_number: { type: String, default: '' },
   pan_number: { type: String, default: '' },

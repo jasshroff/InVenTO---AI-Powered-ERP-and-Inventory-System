@@ -17,7 +17,8 @@ import dashboardRoutes from './routes/dashboard';
 import accountingRoutes from './routes/accounting';
 import messagingRoutes from './routes/messaging';
 
-dotenv.config();
+import path from 'path';
+dotenv.config({ path: path.join(__dirname, '../../.env') });
 
 const app = express();
 const server = http.createServer(app);

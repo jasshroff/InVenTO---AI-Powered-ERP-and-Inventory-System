@@ -103,7 +103,7 @@ router.post('/import', authenticate, authorize('admin', 'manager'), upload.singl
         email: row['Email'] || row['email'] || '',
         address: row['Address'] || row['address'] || '',
         city: row['City'] || row['city'] || '',
-        state: row['State'] || row['state'] || 'Gujarat',
+        state: row['State'] || row['state'] || '',
         pincode: String(row['Pincode'] || row['pincode'] || ''),
         gst_number: row['GST Number'] || row['gst_number'] || '',
         pan_number: row['PAN Number'] || row['pan_number'] || '',
@@ -136,6 +136,11 @@ router.get('/:id', authenticate, async (req: AuthRequest, res: Response): Promis
 // POST /api/customers
 router.post('/', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    const { customer_code, full_name, phone } = req.body;
+    if (!customer_code || !full_name || !phone) {
+      res.status(400).json({ error: 'Customer code, Full name, and Phone are mandatory.' });
+      return;
+    }
     const customer = await Customer.create(req.body);
     res.status(201).json({ customer });
   } catch (error: any) {
@@ -151,6 +156,11 @@ router.post('/', authenticate, async (req: AuthRequest, res: Response): Promise<
 // PUT /api/customers/:id
 router.put('/:id', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    const { customer_code, full_name, phone } = req.body;
+    if (!customer_code || !full_name || !phone) {
+      res.status(400).json({ error: 'Customer code, Full name, and Phone are mandatory.' });
+      return;
+    }
     const customer = await Customer.findByIdAndUpdate(req.params.id, req.body, { new: true });
     if (!customer) { res.status(404).json({ error: 'Customer not found.' }); return; }
     res.json({ customer });

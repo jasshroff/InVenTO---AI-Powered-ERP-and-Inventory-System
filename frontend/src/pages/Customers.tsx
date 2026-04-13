@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
 import { customerAPI } from '../services/api';
 import { Search, Plus, Edit, Download, Upload, UserCheck, Phone, MapPin, FileSpreadsheet } from 'lucide-react';
@@ -13,7 +14,7 @@ export default function Customers() {
   const [importResult, setImportResult] = useState<any>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState({
-    customer_code: '', full_name: '', phone: '', email: '', address: '', city: '', state: 'Gujarat', pincode: '',
+    customer_code: '', full_name: '', phone: '', email: '', address: '', city: '', state: '', pincode: '',
     gst_number: '', pan_number: '', aadhar_number: '', date_of_birth: '', anniversary: '', notes: '',
   });
 
@@ -36,6 +37,38 @@ export default function Customers() {
       setShowModal(false);
       loadCustomers();
     } catch (err: any) { alert(err.response?.data?.error || 'Failed'); }
+  };
+
+  const handleCityBlur = async () => {
+    if (!form.city) return;
+    try {
+      const res = await fetch(`https://api.postalpincode.in/postoffice/${form.city}`);
+      const data = await res.json();
+      if (data && data[0].Status === 'Success' && data[0].PostOffice && data[0].PostOffice.length > 0) {
+        const po = data[0].PostOffice[0];
+        setForm(prev => ({
+          ...prev,
+          state: !prev.state ? po.State : prev.state,
+          pincode: prev.pincode || po.Pincode
+        }));
+      }
+    } catch { /* safe to ignore */ }
+  };
+
+  const handlePincodeBlur = async () => {
+    if (!form.pincode || form.pincode.length !== 6) return;
+    try {
+      const res = await fetch(`https://api.postalpincode.in/pincode/${form.pincode}`);
+      const data = await res.json();
+      if (data && data[0].Status === 'Success' && data[0].PostOffice && data[0].PostOffice.length > 0) {
+        const po = data[0].PostOffice[0];
+        setForm(prev => ({
+          ...prev,
+          city: prev.city || po.District,
+          state: !prev.state ? po.State : prev.state
+        }));
+      }
+    } catch { /* safe to ignore */ }
   };
 
   const handleExport = async () => {
@@ -67,7 +100,7 @@ export default function Customers() {
 
   const openNew = () => {
     setEditCustomer(null);
-    setForm({ customer_code: `CUST-${String(customers.length + 1).padStart(3, '0')}`, full_name: '', phone: '', email: '', address: '', city: '', state: 'Gujarat', pincode: '', gst_number: '', pan_number: '', aadhar_number: '', date_of_birth: '', anniversary: '', notes: '' });
+    setForm({ customer_code: `CUST-${String(customers.length + 1).padStart(3, '0')}`, full_name: '', phone: '', email: '', address: '', city: '', state: '', pincode: '', gst_number: '', pan_number: '', aadhar_number: '', date_of_birth: '', anniversary: '', notes: '' });
     setShowModal(true);
   };
 
@@ -75,7 +108,7 @@ export default function Customers() {
     setEditCustomer(c);
     setForm({
       customer_code: c.customer_code, full_name: c.full_name, phone: c.phone, email: c.email || '',
-      address: c.address || '', city: c.city || '', state: c.state || 'Gujarat', pincode: c.pincode || '',
+      address: c.address || '', city: c.city || '', state: c.state || '', pincode: c.pincode || '',
       gst_number: c.gst_number || '', pan_number: c.pan_number || '', aadhar_number: c.aadhar_number || '',
       date_of_birth: c.date_of_birth || '', anniversary: c.anniversary || '', notes: c.notes || '',
     });
@@ -137,9 +170,9 @@ export default function Customers() {
           </table>
         </div>
 
-        {showModal && (
+        {showModal && createPortal(
           <div className="modal-overlay" onClick={() => setShowModal(false)}>
-            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 650, maxHeight: '90vh' }}>
+            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 650 }}>
               <div className="modal-header">
                 <h2>{editCustomer ? 'Edit Customer' : 'Add Customer'}</h2>
                 <button className="btn btn-ghost btn-icon" onClick={() => setShowModal(false)}>✕</button>
@@ -155,9 +188,9 @@ export default function Customers() {
                 </div>
                 <div className="form-group"><label className="form-label">Address</label><input className="form-input" value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} /></div>
                 <div className="form-row form-grid-3">
-                  <div className="form-group"><label className="form-label">City</label><input className="form-input" value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} /></div>
+                  <div className="form-group"><label className="form-label">City</label><input className="form-input" value={form.city} onChange={e => setForm({ ...form, city: e.target.value })} onBlur={handleCityBlur} /></div>
                   <div className="form-group"><label className="form-label">State</label><input className="form-input" value={form.state} onChange={e => setForm({ ...form, state: e.target.value })} /></div>
-                  <div className="form-group"><label className="form-label">Pincode</label><input className="form-input" value={form.pincode} onChange={e => setForm({ ...form, pincode: e.target.value })} /></div>
+                  <div className="form-group"><label className="form-label">Pincode</label><input className="form-input" value={form.pincode} onChange={e => setForm({ ...form, pincode: e.target.value })} onBlur={handlePincodeBlur} /></div>
                 </div>
                 <div className="form-row form-grid-3">
                   <div className="form-group"><label className="form-label">GST Number</label><input className="form-input" value={form.gst_number} onChange={e => setForm({ ...form, gst_number: e.target.value })} /></div>
@@ -173,11 +206,12 @@ export default function Customers() {
               <div className="modal-footer">
                 <button className="btn btn-secondary" onClick={() => setShowModal(false)}>Cancel</button>
                 <button className="btn btn-primary" onClick={handleSave} disabled={!form.full_name || !form.phone}>
-                  {editCustomer ? 'Update' : 'Add Customer'}
+                  <UserCheck size={16} /> {editCustomer ? 'Update Customer' : 'Add Customer'}
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
     </>

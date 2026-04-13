@@ -20,7 +20,7 @@ export default function InvoicePrint() {
         invoice_number: 'SGVJ/2603/0001', invoice_date: '2026-03-15',
         customer_name: 'Ramesh Patel', customer_phone: '9876543210',
         customer_address: '123, Diamond Market, Lal Darwaja', customer_city: 'Ahmedabad',
-        customer_state: 'Gujarat', customer_pincode: '380001',
+        customer_state: '', customer_pincode: '380001',
         customer_gst: '24AABCU9603R1ZM',
         billing_type: 'gold', gold_subtotal: 290000, silver_subtotal: 0,
         subtotal: 290000, discount: 5000, cgst_rate: 1.5, cgst_amount: 4275,
@@ -115,7 +115,7 @@ export default function InvoicePrint() {
                 <td>{Number(item.net_weight).toFixed(3)}</td>
                 <td>₹{Number(item.metal_rate).toLocaleString('en-IN')}</td>
                 <td>{formatCurrency(item.metal_value)}</td>
-                <td>{formatCurrency(item.making_charge)}</td>
+                <td>{formatCurrency(item.making_charge)}{item.making_charge_pct ? ` (${item.making_charge_pct}%)` : ''}</td>
                 <td style={{ fontWeight: 600 }}>{formatCurrency(item.item_total)}</td>
               </tr>
             ))}
