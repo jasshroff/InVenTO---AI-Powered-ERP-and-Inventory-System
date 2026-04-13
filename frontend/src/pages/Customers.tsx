@@ -127,7 +127,7 @@ export default function Customers() {
                   <td><span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Phone size={12} /> {c.phone}</span></td>
                   <td>{c.email || '—'}</td>
                   <td><span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><MapPin size={12} /> {c.city || '—'}</span></td>
-                  <td style={{ fontWeight: 600 }}>{formatCurrency(c.total_purchases)}</td>
+                  <td style={{ fontWeight: 600 }}>{formatCurrency(c.total_purchases || 0)}</td>
                   <td><span className="badge badge-gold">⭐ {c.loyalty_points}</span></td>
                   <td style={{ fontSize: '0.82rem' }}>{c.date_of_birth ? new Date(c.date_of_birth).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '—'}</td>
                   <td><button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(c)}><Edit size={14} /></button></td>

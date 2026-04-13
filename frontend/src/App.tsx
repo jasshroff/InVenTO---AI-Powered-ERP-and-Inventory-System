@@ -2,7 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom
 import { useSelector } from 'react-redux';
 import { Toaster } from 'react-hot-toast';
 import { Settings } from 'lucide-react';
-import { lazy } from 'react';
+import { lazy, Suspense } from 'react';
 import type { RootState } from './store';
 
 // Layout & Components
@@ -45,12 +45,24 @@ const RoleRoute = ({ allowedRoles }: { allowedRoles: string[] }) => {
   return <Outlet />;
 };
 
+// Suspense Loading Fallback
+const LoadingFallback = () => (
+  <div className="suspense-loader">
+    <div className="suspense-spinner" />
+    <span>Loading...</span>
+  </div>
+);
+
 // Layout Wrapper
 const AppLayoutWrapper = () => (
   <div className="app-layout">
-    <Sidebar />
+    <Suspense fallback={<LoadingFallback />}>
+      <Sidebar />
+    </Suspense>
     <div className="main-content">
-      <Outlet />
+      <Suspense fallback={<LoadingFallback />}>
+        <Outlet />
+      </Suspense>
     </div>
   </div>
 );
@@ -65,7 +77,7 @@ export default function App() {
       }} />
       <BrowserRouter>
         <Routes>
-          <Route path="/login" element={<Login />} />
+          <Route path="/login" element={<Suspense fallback={<LoadingFallback />}><Login /></Suspense>} />
           
           {/* Protected Routes that need Auth */}
           <Route element={<AuthRoute />}>
@@ -89,7 +101,7 @@ export default function App() {
             </Route>
 
             {/* Special Print Routes (NO Sidebar Layout) */}
-            <Route path="/invoice/:id" element={<InvoicePrint />} />
+            <Route path="/invoice/:id" element={<Suspense fallback={<LoadingFallback />}><InvoicePrint /></Suspense>} />
           </Route>
           
           <Route path="*" element={<Navigate to="/" replace />} />

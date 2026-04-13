@@ -172,7 +172,7 @@ export default function Analytics() {
                             `${name ?? ''} ${((percent ?? 0) * 100).toFixed(0)}%`
                           }
                           labelLine={false}
-                          style={{ fontSize: '9px' }}
+                          style={{ fontSize: '11px', fill: 'var(--text-secondary)' }}
                         >
                           {salesTrends.top_categories.map((_: any, i: number) => (
                             <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
@@ -311,37 +311,47 @@ export default function Analytics() {
             )}
 
             {/* ── RECOMMENDATIONS TAB ── */}
-            {tab === 'recommendations' && recommendations.length > 0 && (
+            {tab === 'recommendations' && (
               <>
                 <div style={{ marginBottom: 16 }}>
                   <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
                     <Brain size={14} style={{ verticalAlign: 'middle' }} /> AI analyzes historical sales patterns, market trends, seasonal events, and current inventory to generate actionable insights.
                   </p>
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  {recommendations.map((reco, i) => (
-                    <div key={i} className="chart-card" style={{ padding: '20px 24px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                          <h4 style={{ fontWeight: 700, fontSize: '1rem' }}>{reco.category}</h4>
-                          <span className={`badge ${urgencyColor(reco.urgency)}`}>{reco.urgency} priority</span>
+                {recommendations.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    {recommendations.map((reco, i) => (
+                      <div key={i} className="chart-card" style={{ padding: '20px 24px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                            <h4 style={{ fontWeight: 700, fontSize: '1rem' }}>{reco.category}</h4>
+                            <span className={`badge ${urgencyColor(reco.urgency)}`}>{reco.urgency} priority</span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span style={{
+                              fontWeight: 700, fontSize: '0.9rem',
+                              color: reco.predicted_demand.startsWith('+') ? 'var(--success)' : reco.predicted_demand.startsWith('-') ? 'var(--error)' : 'var(--text-muted)',
+                            }}>
+                              <ArrowUpRight size={14} style={{ verticalAlign: 'middle' }} /> {reco.predicted_demand}
+                            </span>
+                            <span className={`badge ${reco.action === 'INCREASE STOCK' ? 'badge-success' : reco.action === 'REDUCE ORDERS' ? 'badge-error' : 'badge-info'}`} style={{ fontWeight: 700 }}>
+                              {reco.action}
+                            </span>
+                          </div>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          <span style={{
-                            fontWeight: 700, fontSize: '0.9rem',
-                            color: reco.predicted_demand.startsWith('+') ? 'var(--success)' : reco.predicted_demand.startsWith('-') ? 'var(--error)' : 'var(--text-muted)',
-                          }}>
-                            <ArrowUpRight size={14} style={{ verticalAlign: 'middle' }} /> {reco.predicted_demand}
-                          </span>
-                          <span className={`badge ${reco.action === 'INCREASE STOCK' ? 'badge-success' : reco.action === 'REDUCE ORDERS' ? 'badge-error' : 'badge-info'}`} style={{ fontWeight: 700 }}>
-                            {reco.action}
-                          </span>
-                        </div>
+                        <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>{reco.reason}</p>
                       </div>
-                      <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', lineHeight: 1.6 }}>{reco.reason}</p>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="chart-card" style={{ padding: '48px 20px' }}>
+                    <div className="empty-state">
+                      <Brain size={48} style={{ opacity: 0.15, marginBottom: 16 }} />
+                      <h3>No Recommendations Yet</h3>
+                      <p>AI recommendations will appear here once enough sales and inventory data is available.</p>
                     </div>
-                  ))}
-                </div>
+                  </div>
+                )}
               </>
             )}
           </>

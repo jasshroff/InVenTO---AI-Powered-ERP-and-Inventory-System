@@ -3,7 +3,7 @@ import { useSelector } from 'react-redux';
 import type { RootState } from '../../store';
 import {
   LayoutDashboard, Package, Users, Receipt, UserCog, Brain, Tag,
-  ChevronLeft, ChevronRight, AlertTriangle, BookOpen, MessageSquare
+  ChevronLeft, ChevronRight, BookOpen, MessageSquare
 } from 'lucide-react';
 import { useState } from 'react';
 
@@ -64,11 +64,6 @@ export default function Sidebar() {
                 >
                   <item.icon className="nav-icon" />
                   <span className="nav-label">{item.label}</span>
-                  {item.path === '/inventory' && (
-                    <span className="nav-badge" style={{ display: 'none' }}>
-                      <AlertTriangle size={10} />
-                    </span>
-                  )}
                 </div>
               ))}
             </div>
