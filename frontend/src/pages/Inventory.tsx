@@ -37,7 +37,7 @@ export default function Inventory() {
 
   const handleSave = async () => {
     try {
-      if (!form.item_code || !form.item_name || !form.purity || !form.metal_rate || !form.gross_weight || !form.net_weight || !form.cost_price) {
+      if (!form.item_code || !form.item_name || !form.purity || !form.metal_rate || !form.gross_weight || !form.net_weight) {
         alert('Please fill all required fields marked with *');
         return;
       }
@@ -50,7 +50,7 @@ export default function Inventory() {
         stone_value: Number(form.stone_value || 0),
         making_charge: Number(form.making_charge || 0),
         metal_rate: Number(form.metal_rate),
-        cost_price: Number(form.cost_price),
+        cost_price: Number(form.cost_price || 0),
         selling_price: Number(form.selling_price || 0),
         quantity: Number(form.quantity || 1),
         min_stock_level: Number(form.min_stock_level || 1),
@@ -268,7 +268,9 @@ export default function Inventory() {
               </div>
               <div className="modal-footer">
                 <button className="btn btn-secondary" onClick={() => setShowModal(false)}>Cancel</button>
-                <button className="btn btn-primary" onClick={handleSave}>{editItem ? 'Update' : 'Add Item'}</button>
+                <button className="btn btn-primary" onClick={handleSave} disabled={!form.item_code || !form.item_name || !form.purity || !form.metal_rate || !form.gross_weight || !form.net_weight}>
+                  <Package size={16} /> {editItem ? 'Update Item' : 'Add Item'}
+                </button>
               </div>
             </div>
           </div>,

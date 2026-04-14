@@ -34,7 +34,7 @@ const TagSchema = new Schema<ITag>({
   printed: { type: Boolean, default: false },
 }, { timestamps: true });
 
-TagSchema.index({ tag_number: 1 });
+// tag_number index is managed via unique: true
 TagSchema.index({ inventory_id: 1 });
 
 export default mongoose.model<ITag>('Tag', TagSchema);

@@ -94,6 +94,12 @@ router.get('/:id/barcode', authenticate, async (req: AuthRequest, res: Response)
 // POST /api/inventory
 router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    const { item_code, category, item_name, purity, gross_weight, net_weight, metal_rate } = req.body;
+    if (!item_code || !category || !item_name || !purity || gross_weight === undefined || net_weight === undefined || metal_rate === undefined) {
+      res.status(400).json({ error: 'Item Code, Category, Item Name, Purity, Gross Weight, Net Weight, and Metal Rate are mandatory.' });
+      return;
+    }
+
     const data = { ...req.body, added_by: req.user!.id };
     // Auto-generate barcode from item_code if not provided
     if (!data.barcode) data.barcode = data.item_code;
@@ -125,6 +131,12 @@ router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRe
 // PUT /api/inventory/:id
 router.put('/:id', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    const { item_code, category, item_name, purity, gross_weight, net_weight, metal_rate } = req.body;
+    if (!item_code || !category || !item_name || !purity || gross_weight === undefined || net_weight === undefined || metal_rate === undefined) {
+      res.status(400).json({ error: 'Item Code, Category, Item Name, Purity, Gross Weight, Net Weight, and Metal Rate are mandatory.' });
+      return;
+    }
+
     const item = await Inventory.findByIdAndUpdate(req.params.id, req.body, { new: true });
     if (!item) { res.status(404).json({ error: 'Item not found.' }); return; }
 

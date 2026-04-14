@@ -4,6 +4,10 @@ from pymongo import MongoClient
 from datetime import datetime, timedelta
 import os
 import random
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
 
 app = FastAPI(title="InVenTO AI Service", version="2.0.0")
 

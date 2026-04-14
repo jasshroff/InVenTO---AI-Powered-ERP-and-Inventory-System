@@ -30,6 +30,10 @@ router.get('/:id', authenticate, authorize('admin', 'manager'), async (req: Auth
 router.put('/:id', authenticate, authorize('admin'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { full_name, email, phone, role, is_active } = req.body;
+    if (!full_name || !email || !role) {
+      res.status(400).json({ error: 'Full name, email, and role are mandatory.' });
+      return;
+    }
     const user = await User.findByIdAndUpdate(
       req.params.id,
       { full_name, email, phone, role, is_active },

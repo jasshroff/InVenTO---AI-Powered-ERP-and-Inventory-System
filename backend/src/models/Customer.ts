@@ -40,7 +40,7 @@ const CustomerSchema = new Schema<ICustomer>({
   is_active: { type: Boolean, default: true },
 }, { timestamps: true });
 
-CustomerSchema.index({ customer_code: 1 });
+// customer_code index is managed via unique: true
 CustomerSchema.index({ phone: 1 });
 CustomerSchema.index({ full_name: 'text', phone: 'text', customer_code: 'text' });
 

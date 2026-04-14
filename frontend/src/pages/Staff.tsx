@@ -128,7 +128,9 @@ export default function Staff() {
               </div>
               <div className="modal-footer">
                 <button className="btn btn-secondary" onClick={() => setShowModal(false)}>Cancel</button>
-                <button className="btn btn-primary" onClick={handleSave}>{isNewUser ? 'Create' : 'Update'}</button>
+                <button className="btn btn-primary" onClick={handleSave} disabled={!form.employee_id || !form.full_name || !form.email || !form.role || (isNewUser && !form.password)}>
+                  <UserCog size={16} /> {isNewUser ? 'Create Staff' : 'Update Staff'}
+                </button>
               </div>
             </div>
           </div>,

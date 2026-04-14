@@ -27,6 +27,6 @@ const UserSchema = new Schema<IUser>({
 }, { timestamps: true });
 
 // Email has unique: true which auto-indexes, no need for manual index.
-UserSchema.index({ employee_id: 1 });
+// employee_id index is managed via unique: true
 
 export default mongoose.model<IUser>('User', UserSchema);

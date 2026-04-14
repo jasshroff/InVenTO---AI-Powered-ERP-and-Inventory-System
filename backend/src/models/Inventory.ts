@@ -47,7 +47,7 @@ const InventorySchema = new Schema<IInventory>({
   making_charge_type: { type: String, enum: ['per_gram', 'fixed', 'percentage'], default: 'per_gram' },
   making_charge: { type: Number, default: 0 },
   metal_rate: { type: Number, required: true },
-  cost_price: { type: Number, required: true },
+  cost_price: { type: Number, default: 0 },
   selling_price: { type: Number, default: 0 },
   quantity: { type: Number, default: 1 },
   min_stock_level: { type: Number, default: 1 },
@@ -62,7 +62,7 @@ const InventorySchema = new Schema<IInventory>({
   sold_invoice: { type: Schema.Types.ObjectId, ref: 'Invoice' },
 }, { timestamps: true });
 
-InventorySchema.index({ item_code: 1 });
+// item_code index is managed via unique: true
 InventorySchema.index({ category: 1, is_sold: 1 });
 InventorySchema.index({ huid: 1 });
 InventorySchema.index({ barcode: 1 });

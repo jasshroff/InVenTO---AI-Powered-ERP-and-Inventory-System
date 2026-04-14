@@ -10,12 +10,18 @@ const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/invento';
 mongoose.set('bufferCommands', false);
 
 export const connectDB = async (): Promise<void> => {
+  const isLocal = MONGO_URI.includes('127.0.0.1') || MONGO_URI.includes('localhost');
+  const dbType = isLocal ? 'Local 💻' : 'Cloud ☁️';
+
   const connectWithRetry = async () => {
     try {
       await mongoose.connect(MONGO_URI);
-      console.log('✅ MongoDB connected successfully');
+      console.log(`✅ MongoDB connected successfully (${dbType})`);
     } catch (error) {
-      console.error('❌ MongoDB connection failed. Make sure your local MongoDB instance is running!');
+      console.error(`❌ MongoDB connection failed (${dbType}).`);
+      if (isLocal) {
+        console.error('👉 Make sure your local MongoDB instance is installed and running!');
+      }
       console.log('🔄 Retrying in 5 seconds...');
       setTimeout(connectWithRetry, 5000);
     }

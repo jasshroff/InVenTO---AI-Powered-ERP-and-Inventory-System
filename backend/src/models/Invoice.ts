@@ -110,7 +110,7 @@ const InvoiceSchema = new Schema<IInvoice>({
   notes: { type: String, default: '' },
 }, { timestamps: true });
 
-InvoiceSchema.index({ invoice_number: 1 });
+// invoice_number index is managed via unique: true
 InvoiceSchema.index({ customer_id: 1 });
 InvoiceSchema.index({ billing_type: 1 });
 InvoiceSchema.index({ invoice_date: -1 });

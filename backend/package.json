@@ -7,6 +7,7 @@
     "dev": "nodemon --exec ts-node src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
+    "seed": "ts-node scripts/seedAdmin.ts",
     "lint": "tsc --noEmit"
   },
   "keywords": [],
