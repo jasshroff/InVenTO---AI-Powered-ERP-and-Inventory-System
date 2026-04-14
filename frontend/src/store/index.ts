@@ -1,4 +1,8 @@
 import { configureStore } from '@reduxjs/toolkit';
+import { useDispatch, useSelector } from 'react-redux';
+// Use 'import type' specifically for types to fix the Vite SyntaxError
+import type { TypedUseSelectorHook } from 'react-redux';
+
 import authReducer from './slices/authSlice';
 import inventoryReducer from './slices/inventorySlice';
 import customerReducer from './slices/customerSlice';
@@ -15,7 +19,21 @@ export const store = configureStore({
     staff: staffReducer,
     dashboard: dashboardReducer,
   },
+  // Middleware config to prevent errors with non-serializable data (like Dates or large arrays)
+  middleware: (getDefaultMiddleware) =>
+    getDefaultMiddleware({
+      serializableCheck: false,
+    }),
 });
 
+// Infer the `RootState` and `AppDispatch` types from the store itself
 export type RootState = ReturnType<typeof store.getState>;
 export type AppDispatch = typeof store.dispatch;
+
+/**
+ * Custom hooks for use throughout the app.
+ * Using these instead of plain useDispatch/useSelector ensures type safety 
+ * for your global state and thunk actions.
+ */
+export const useAppDispatch = () => useDispatch<AppDispatch>();
+export const useAppSelector: TypedUseSelectorHook<RootState> = useSelector;

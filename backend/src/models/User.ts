@@ -26,7 +26,5 @@ const UserSchema = new Schema<IUser>({
   firebase_uid: { type: String, default: '' },
 }, { timestamps: true });
 
-UserSchema.index({ email: 1 });
-UserSchema.index({ employee_id: 1 });
-
+// Removed redundant manual index for employee_id as it has unique: true
 export default mongoose.model<IUser>('User', UserSchema);

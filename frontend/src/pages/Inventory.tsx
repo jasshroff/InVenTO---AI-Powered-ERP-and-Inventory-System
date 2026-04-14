@@ -1,23 +1,70 @@
 import { useEffect, useState } from 'react';
 import Topbar from '../components/Layout/Topbar';
 import { inventoryAPI } from '../services/api';
-import { Plus, Search, Edit, Eye, Tag, Package } from 'lucide-react';
+import { Plus, Search, Edit, Tag, Package, Key } from 'lucide-react';
+import { createPortal } from 'react-dom';
+
+/**
+ * CONFIGURATION: Purity & Categories
+ * Centralized mapping for easy future updates.
+ */
+const PURITY_OPTIONS: Record<string, string[]> = {
+  gold: ['24K', '22K', '20K', '18K', '14K'],
+  silver: ['999', '925', '900', '800'],
+  platinum: ['950', '900'],
+  diamond: ['18K', '14K'] 
+};
+
+const SUB_CATEGORIES = [
+  'necklace', 'ring', 'bangle', 'earring', 'pendant', 
+  'chain', 'bracelet', 'anklet', 'mangalsutra', 'other'
+];
 
 export default function Inventory() {
+  // --- STATE ---
   const [items, setItems] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
   const [showModal, setShowModal] = useState(false);
   const [editItem, setEditItem] = useState<any>(null);
-  const [form, setForm] = useState({
-    item_code: '', category: 'gold', sub_category: 'necklace', item_name: '', huid: '',
-    purity: '22K', gross_weight: '', net_weight: '', stone_weight: '0', stone_value: '0',
-    making_charge_type: 'per_gram', making_charge: '', metal_rate: '', cost_price: '',
-    selling_price: '', quantity: '1', min_stock_level: '1', location: '', supplier: '', description: ''
-  });
 
+  const initialFormState = {
+    item_code: 'AUTO-GENERATE', // Visual placeholder
+    category: 'gold', 
+    sub_category: 'necklace', 
+    item_name: '', 
+    huid: '',
+    purity: '22K', 
+    gross_weight: '', 
+    net_weight: '', 
+    stone_weight: '', 
+    stone_value: '',
+    making_charge_type: 'per_gram', 
+    making_charge: '', 
+    quantity: '1', 
+    min_stock_level: '1', 
+    location: '', 
+    supplier: '', 
+    description: ''
+  };
+
+  const [form, setForm] = useState(initialFormState);
+
+  // --- API EFFECTS ---
   useEffect(() => { loadItems(); }, [filter, search]);
+
+  /** * FEATURE: Purity Auto-Sync
+   * Resets purity to a logical default when category changes.
+   */
+  useEffect(() => {
+    if (!editItem) {
+      const defaults: Record<string, string> = { 
+        gold: '22K', silver: '925', diamond: '18K', platinum: '950' 
+      };
+      setForm(prev => ({ ...prev, purity: defaults[prev.category] || '22K' }));
+    }
+  }, [form.category, editItem]);
 
   const loadItems = async () => {
     setLoading(true);
@@ -34,63 +81,64 @@ export default function Inventory() {
     }
   };
 
+  /**
+   * FEATURE: handleSave
+   * Sanitizes input data to prevent backend crashes.
+   */
   const handleSave = async () => {
     try {
-      if (!form.item_code || !form.item_name || !form.purity || !form.metal_rate || !form.gross_weight || !form.net_weight || !form.cost_price) {
-        alert('Please fill all required fields marked with *');
+      if (!form.item_name || !form.gross_weight || !form.net_weight) {
+        alert('Please fill Item Name and Weights.');
         return;
       }
 
-      const payload = {
+      // Convert string inputs to Numbers; default to 0 to avoid DB 500 errors
+      const payload: any = {
         ...form,
-        gross_weight: Number(form.gross_weight),
-        net_weight: Number(form.net_weight),
-        stone_weight: Number(form.stone_weight || 0),
-        stone_value: Number(form.stone_value || 0),
-        making_charge: Number(form.making_charge || 0),
-        metal_rate: Number(form.metal_rate),
-        cost_price: Number(form.cost_price),
-        selling_price: Number(form.selling_price || 0),
-        quantity: Number(form.quantity || 1),
-        min_stock_level: Number(form.min_stock_level || 1),
+        gross_weight: Number(form.gross_weight) || 0,
+        net_weight: Number(form.net_weight) || 0,
+        stone_weight: Number(form.stone_weight) || 0,
+        stone_value: Number(form.stone_value) || 0,
+        making_charge: Number(form.making_charge) || 0,
+        quantity: Number(form.quantity) || 1,
+        min_stock_level: Number(form.min_stock_level) || 1,
       };
 
       if (editItem) {
+        // For edits, keep the existing item_code
         await inventoryAPI.update(editItem.id, payload);
       } else {
+        // FIX: For new items, completely remove item_code so Mongoose doesn't fail on an empty string
+        delete payload.item_code; 
         await inventoryAPI.create(payload);
       }
+
       setShowModal(false);
       setEditItem(null);
       loadItems();
     } catch (err: any) {
-      alert(err.response?.data?.error || 'Failed to save item');
+      console.error(err);
+      alert(err.response?.data?.error || 'Failed to save item. Check backend terminal.');
     }
+  };
+
+  const openNew = () => {
+    setEditItem(null);
+    setForm(initialFormState);
+    setShowModal(true);
   };
 
   const openEdit = (item: any) => {
     setEditItem(item);
     setForm({
-      item_code: item.item_code, category: item.category, sub_category: item.sub_category,
-      item_name: item.item_name, huid: item.huid || '', purity: item.purity,
-      gross_weight: String(item.gross_weight), net_weight: String(item.net_weight),
-      stone_weight: String(item.stone_weight || 0), stone_value: String(item.stone_value || 0),
-      making_charge_type: item.making_charge_type || 'per_gram', making_charge: String(item.making_charge),
-      metal_rate: String(item.metal_rate), cost_price: String(item.cost_price),
-      selling_price: String(item.selling_price || ''), quantity: String(item.quantity),
-      min_stock_level: String(item.min_stock_level || 1), location: item.location || '',
-      supplier: item.supplier || '', description: item.description || ''
-    });
-    setShowModal(true);
-  };
-
-  const openNew = () => {
-    setEditItem(null);
-    setForm({
-      item_code: '', category: 'gold', sub_category: 'necklace', item_name: '', huid: '',
-      purity: '22K', gross_weight: '', net_weight: '', stone_weight: '0', stone_value: '0',
-      making_charge_type: 'per_gram', making_charge: '', metal_rate: '', cost_price: '',
-      selling_price: '', quantity: '1', min_stock_level: '1', location: '', supplier: '', description: ''
+      ...item,
+      gross_weight: String(item.gross_weight),
+      net_weight: String(item.net_weight),
+      stone_weight: String(item.stone_weight || ''),
+      stone_value: String(item.stone_value || ''),
+      making_charge: String(item.making_charge || ''),
+      quantity: String(item.quantity),
+      min_stock_level: String(item.min_stock_level || 1)
     });
     setShowModal(true);
   };
@@ -99,7 +147,8 @@ export default function Inventory() {
     <>
       <Topbar title="Inventory" />
       <div className="page-container">
-        {/* Filters */}
+        
+        {/* --- FILTER & SEARCH BAR --- */}
         <div className="filter-bar">
           {['all', 'gold', 'silver', 'diamond', 'platinum'].map(f => (
             <button key={f} className={`filter-chip ${filter === f ? 'active' : ''}`} onClick={() => setFilter(f)}>
@@ -118,7 +167,7 @@ export default function Inventory() {
           <button className="btn btn-primary" onClick={openNew}><Plus size={16} /> Add Item</button>
         </div>
 
-        {/* Data Table */}
+        {/* --- DATA TABLE --- */}
         <div className="data-table-container">
           <table className="data-table">
             <thead>
@@ -128,10 +177,8 @@ export default function Inventory() {
                 <th>Category</th>
                 <th>Purity</th>
                 <th>HUID</th>
-                <th>Gross Wt (g)</th>
-                <th>Net Wt (g)</th>
-                <th>Rate/g</th>
-                <th>Price</th>
+                <th>Gross Wt</th>
+                <th>Net Wt</th>
                 <th>Qty</th>
                 <th>Status</th>
                 <th>Actions</th>
@@ -140,11 +187,11 @@ export default function Inventory() {
             <tbody>
               {loading ? (
                 Array.from({ length: 5 }).map((_, i) => (
-                  <tr key={i}><td colSpan={12}><div className="skeleton" style={{ height: 20, margin: '4px 0' }} /></td></tr>
+                  <tr key={i}><td colSpan={10}><div className="skeleton" style={{ height: 20, margin: '4px 0' }} /></td></tr>
                 ))
               ) : items.length === 0 ? (
-                <tr><td colSpan={12}>
-                  <div className="empty-state"><Package className="empty-icon" /><h3>No Items Found</h3><p>Add your first inventory item to get started</p></div>
+                <tr><td colSpan={10}>
+                  <div className="empty-state"><Package className="empty-icon" /><h3>No Items Found</h3></div>
                 </td></tr>
               ) : items.map(item => (
                 <tr key={item.id}>
@@ -152,25 +199,19 @@ export default function Inventory() {
                   <td>{item.item_name}</td>
                   <td><span className={`cell-category ${item.category}`}>{item.category}</span></td>
                   <td>{item.purity}</td>
-                  <td style={{ fontFamily: 'monospace', fontSize: '0.78rem' }}>{item.huid || '—'}</td>
-                  <td>{item.gross_weight}</td>
-                  <td>{item.net_weight}</td>
-                  <td>₹{Number(item.metal_rate).toLocaleString('en-IN')}</td>
-                  <td style={{ fontWeight: 600 }}>₹{Number(item.selling_price || item.cost_price).toLocaleString('en-IN')}</td>
+                  <td style={{ fontFamily: 'monospace', fontSize: '0.8rem' }}>{item.huid || '—'}</td>
+                  <td>{item.gross_weight}g</td>
+                  <td>{item.net_weight}g</td>
                   <td>{item.quantity}</td>
                   <td>
-                    {item.is_sold
-                      ? <span className="badge badge-error">Sold</span>
-                      : item.quantity <= 1
-                        ? <span className="badge badge-warning">Low Stock</span>
-                        : <span className="badge badge-success">In Stock</span>
-                    }
+                    {item.quantity <= 0 ? <span className="badge badge-error">Sold</span> : 
+                     item.quantity <= (item.min_stock_level || 1) ? <span className="badge badge-warning">Low Stock</span> : 
+                     <span className="badge badge-success">In Stock</span>}
                   </td>
                   <td>
                     <div style={{ display: 'flex', gap: 6 }}>
-                      <button className="btn btn-ghost btn-sm btn-icon" title="View"><Eye size={14} /></button>
-                      <button className="btn btn-ghost btn-sm btn-icon" title="Edit" onClick={() => openEdit(item)}><Edit size={14} /></button>
-                      <button className="btn btn-ghost btn-sm btn-icon" title="Generate Tag"><Tag size={14} /></button>
+                      <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(item)}><Edit size={14} /></button>
+                      <button className="btn btn-ghost btn-sm btn-icon"><Tag size={14} /></button>
                     </div>
                   </td>
                 </tr>
@@ -179,111 +220,127 @@ export default function Inventory() {
           </table>
         </div>
 
-        {/* Add/Edit Modal */}
-        {showModal && (
+        {/* --- ADD/EDIT PORTAL MODAL --- */}
+        {showModal && createPortal(
           <div className="modal-overlay" onClick={() => setShowModal(false)}>
-            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 800 }}>
+            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '800px', width: '95%', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+              
               <div className="modal-header">
                 <h2>{editItem ? 'Edit Item' : 'Add New Item'}</h2>
                 <button className="btn btn-ghost btn-icon" onClick={() => setShowModal(false)}>✕</button>
               </div>
-              <div className="modal-body">
-                <div className="inventory-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: '20px 16px' }}>
-                  <div className="form-group" style={{ gridColumn: 'span 4', marginBottom: 0 }}>
-                    <label className="form-label">Item Code *</label>
-                    <input className="form-input" value={form.item_code} onChange={e => setForm({...form, item_code: e.target.value})} placeholder="e.g. GN-001" />
+
+              <div className="modal-body" style={{ flex: 1, overflowY: 'auto', padding: '24px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: '20px 16px' }}>
+                  
+                  {/* Item Code: Now visible but read-only for new items */}
+                  <div className="form-group" style={{ gridColumn: 'span 4' }}>
+                    <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Key size={14} /> Item Code {editItem && '*'}
+                    </label>
+                    <input 
+                      className="form-input" 
+                      value={form.item_code} 
+                      readOnly={!editItem}
+                      onChange={e => setForm({ ...form, item_code: e.target.value })} 
+                      style={{
+                        backgroundColor: !editItem ? 'rgba(245, 158, 11, 0.05)' : 'transparent',
+                        color: 'var(--text-gold)',
+                        border: !editItem ? '1px dashed var(--text-gold)' : '1px solid var(--border-light)',
+                        cursor: !editItem ? 'default' : 'text',
+                        opacity: 1 // Ensures text is not dimmed
+                      }}
+                    />
                   </div>
-                  <div className="form-group" style={{ gridColumn: 'span 4', marginBottom: 0 }}>
+
+                  <div className="form-group" style={{ gridColumn: 'span 4' }}>
                     <label className="form-label">Category *</label>
-                    <select className="form-select" value={form.category} onChange={e => setForm({...form, category: e.target.value})}>
-                      <option value="gold">Gold</option><option value="silver">Silver</option>
-                      <option value="diamond">Diamond</option><option value="platinum">Platinum</option>
-                    </select>
-                  </div>
-                  <div className="form-group" style={{ gridColumn: 'span 4', marginBottom: 0 }}>
-                    <label className="form-label">Sub Category *</label>
-                    <select className="form-select" value={form.sub_category} onChange={e => setForm({...form, sub_category: e.target.value})}>
-                      <option value="necklace">Necklace</option><option value="ring">Ring</option>
-                      <option value="bangle">Bangle</option><option value="earring">Earring</option>
-                      <option value="pendant">Pendant</option><option value="chain">Chain</option>
-                      <option value="bracelet">Bracelet</option><option value="anklet">Anklet</option>
-                      <option value="mangalsutra">Mangalsutra</option><option value="other">Other</option>
+                    <select className="form-select" value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>
+                      <option value="gold">Gold</option>
+                      <option value="silver">Silver</option>
+                      <option value="diamond">Diamond</option>
+                      <option value="platinum">Platinum</option>
                     </select>
                   </div>
 
-                  <div className="form-group" style={{ gridColumn: 'span 12', marginBottom: 0 }}>
-                    <label className="form-label">Item Name *</label>
-                    <input className="form-input" value={form.item_name} onChange={e => setForm({...form, item_name: e.target.value})} placeholder="e.g. Traditional Gold Necklace" />
-                  </div>
-
-                  <div className="form-group" style={{ gridColumn: 'span 4', marginBottom: 0 }}>
-                    <label className="form-label">HUID</label>
-                    <input className="form-input" value={form.huid} onChange={e => setForm({...form, huid: e.target.value})} placeholder="Hallmark UID" />
-                  </div>
-                  <div className="form-group" style={{ gridColumn: 'span 4', marginBottom: 0 }}>
+                  <div className="form-group" style={{ gridColumn: 'span 4' }}>
                     <label className="form-label">Purity *</label>
-                    <select className="form-select" value={form.purity} onChange={e => setForm({...form, purity: e.target.value})}>
-                      <option value="24K">24K</option><option value="22K">22K</option>
-                      <option value="18K">18K</option><option value="14K">14K</option>
-                      <option value="999">999 (Silver)</option><option value="925">925 (Silver)</option>
-                      <option value="950">950 (Platinum)</option>
+                    <select className="form-select" value={form.purity} onChange={e => setForm({ ...form, purity: e.target.value })}>
+                      {(PURITY_OPTIONS[form.category] || []).map(p => (
+                        <option key={p} value={p}>{p}</option>
+                      ))}
                     </select>
                   </div>
-                  <div className="form-group" style={{ gridColumn: 'span 4', marginBottom: 0 }}>
-                    <label className="form-label">Metal Rate (₹/g) *</label>
-                    <input className="form-input" type="number" value={form.metal_rate} onChange={e => setForm({...form, metal_rate: e.target.value})} />
+
+                  <div className="form-group" style={{ gridColumn: 'span 8' }}>
+                    <label className="form-label">Item Name *</label>
+                    <input className="form-input" value={form.item_name} onChange={e => setForm({ ...form, item_name: e.target.value })} placeholder="e.g. Traditional Gold Necklace" />
                   </div>
 
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Gross Weight *</label>
-                    <input className="form-input" type="number" step="0.001" value={form.gross_weight} onChange={e => setForm({...form, gross_weight: e.target.value})} />
-                  </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Net Weight *</label>
-                    <input className="form-input" type="number" step="0.001" value={form.net_weight} onChange={e => setForm({...form, net_weight: e.target.value})} />
-                  </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Stone Weight</label>
-                    <input className="form-input" type="number" step="0.001" value={form.stone_weight} onChange={e => setForm({...form, stone_weight: e.target.value})} />
-                  </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Stone Value (₹)</label>
-                    <input className="form-input" type="number" value={form.stone_value} onChange={e => setForm({...form, stone_value: e.target.value})} />
+                  <div className="form-group" style={{ gridColumn: 'span 4' }}>
+                    <label className="form-label">Sub Category</label>
+                    <select className="form-select" value={form.sub_category} onChange={e => setForm({ ...form, sub_category: e.target.value })}>
+                      {SUB_CATEGORIES.map(sub => (
+                        <option key={sub} value={sub}>{sub.charAt(0).toUpperCase() + sub.slice(1)}</option>
+                      ))}
+                    </select>
                   </div>
 
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Making Charge</label>
-                    <input className="form-input" type="number" value={form.making_charge} onChange={e => setForm({...form, making_charge: e.target.value})} />
+                  <div className="form-group" style={{ gridColumn: 'span 6' }}>
+                    <label className="form-label">HUID</label>
+                    <input className="form-input" value={form.huid} onChange={e => setForm({ ...form, huid: e.target.value })} placeholder="Hallmark UID" />
                   </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Cost Price (₹) *</label>
-                    <input className="form-input" type="number" value={form.cost_price} onChange={e => setForm({...form, cost_price: e.target.value})} />
+
+                  <div className="form-group" style={{ gridColumn: 'span 6' }}>
+                    <label className="form-label">Location</label>
+                    <input className="form-input" value={form.location} onChange={e => setForm({ ...form, location: e.target.value })} placeholder="Shelf / Rack ID" />
                   </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
-                    <label className="form-label">Selling Price</label>
-                    <input className="form-input" type="number" value={form.selling_price} onChange={e => setForm({...form, selling_price: e.target.value})} />
+
+                  <div className="form-group" style={{ gridColumn: 'span 3' }}>
+                    <label className="form-label">Gross Wt *</label>
+                    <input className="form-input" type="number" step="0.001" value={form.gross_weight} onChange={e => setForm({ ...form, gross_weight: e.target.value })} />
                   </div>
-                  <div className="form-group" style={{ gridColumn: 'span 3', marginBottom: 0 }}>
+                  <div className="form-group" style={{ gridColumn: 'span 3' }}>
+                    <label className="form-label">Net Wt *</label>
+                    <input className="form-input" type="number" step="0.001" value={form.net_weight} onChange={e => setForm({ ...form, net_weight: e.target.value })} />
+                  </div>
+                  <div className="form-group" style={{ gridColumn: 'span 3' }}>
+                    <label className="form-label">Stone Wt</label>
+                    <input className="form-input" type="number" step="0.001" value={form.stone_weight} onChange={e => setForm({ ...form, stone_weight: e.target.value })} />
+                  </div>
+                  <div className="form-group" style={{ gridColumn: 'span 3' }}>
+                    <label className="form-label">Stone Value</label>
+                    <input className="form-input" type="number" value={form.stone_value} onChange={e => setForm({ ...form, stone_value: e.target.value })} />
+                  </div>
+
+                  <div className="form-group" style={{ gridColumn: 'span 4' }}>
+                    <label className="form-label">Making Charge (%)</label>
+                    <input className="form-input" type="number" value={form.making_charge} onChange={e => setForm({ ...form, making_charge: e.target.value })} />
+                  </div>
+
+                  <div className="form-group" style={{ gridColumn: 'span 4' }}>
                     <label className="form-label">Quantity</label>
-                    <input className="form-input" type="number" value={form.quantity} onChange={e => setForm({...form, quantity: e.target.value})} />
+                    <input className="form-input" type="number" value={form.quantity} onChange={e => setForm({ ...form, quantity: e.target.value })} />
                   </div>
 
-                  <div className="form-group" style={{ gridColumn: 'span 6', marginBottom: 0 }}>
-                    <label className="form-label">Location / Shelf</label>
-                    <input className="form-input" value={form.location} onChange={e => setForm({...form, location: e.target.value})} placeholder="e.g. Rack A, Shelf 3" />
-                  </div>
-                  <div className="form-group" style={{ gridColumn: 'span 6', marginBottom: 0 }}>
+                  <div className="form-group" style={{ gridColumn: 'span 4' }}>
                     <label className="form-label">Supplier</label>
-                    <input className="form-input" value={form.supplier} onChange={e => setForm({...form, supplier: e.target.value})} />
+                    <input className="form-input" value={form.supplier} onChange={e => setForm({ ...form, supplier: e.target.value })} />
                   </div>
+
                 </div>
               </div>
+
               <div className="modal-footer">
                 <button className="btn btn-secondary" onClick={() => setShowModal(false)}>Cancel</button>
-                <button className="btn btn-primary" onClick={handleSave}>{editItem ? 'Update' : 'Add Item'}</button>
+                <button className="btn btn-primary" onClick={handleSave}>
+                  {editItem ? 'Update Item' : 'Add Item'}
+                </button>
               </div>
+
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
     </>

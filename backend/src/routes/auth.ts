@@ -15,17 +15,25 @@ router.post('/login', async (req: AuthRequest, res: Response): Promise<void> => 
       return;
     }
 
-    const user = await User.findOne({ email, is_active: true });
+    console.log(`🔐 Login attempt: ${email}`);
+    const user = await User.findOne({ email: email.toLowerCase(), is_active: true });
+    
     if (!user) {
+      console.log('❌ Login failed: User not found in database.');
       res.status(401).json({ error: 'Invalid credentials.' });
       return;
     }
 
+    console.log(`✅ User found: ${user.full_name} (${user.role})`);
     const isValid = await bcrypt.compare(password, user.password_hash);
+    
     if (!isValid) {
+      console.log('❌ Login failed: Password mismatch.');
       res.status(401).json({ error: 'Invalid credentials.' });
       return;
     }
+
+    console.log('✨ Login successful!');
 
     user.last_login = new Date();
     await user.save();

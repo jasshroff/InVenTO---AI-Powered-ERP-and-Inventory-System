@@ -1,11 +1,16 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API_BASE = import.meta.env.VITE_API_URL || 'http://192.168.1.102:5000/api';
 
 const api = axios.create({
   baseURL: API_BASE,
-  headers: { 'Content-Type': 'application/json' },
+  headers: {
+    'Content-Type': 'application/json',
+  },
 });
+
+// Important: Add this to help debug if the URL is correct
+console.log("Connecting to Backend at:", API_BASE);
 
 // Attach token to every request
 api.interceptors.request.use((config) => {

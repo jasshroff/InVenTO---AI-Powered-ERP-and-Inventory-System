@@ -91,20 +91,48 @@ router.get('/:id/barcode', authenticate, async (req: AuthRequest, res: Response)
   }
 });
 
-// POST /api/inventory
+// Helper to generate unique item code: SGV + CategoryPrefix + Month + 5-digit Serial
+const generateItemCode = async (category: string): Promise<string> => {
+  const month = String(new Date().getMonth() + 1).padStart(2, '0');
+  const catPrefix = category.toLowerCase().substring(0, 2).toUpperCase();
+  const prefix = `SGV${catPrefix}${month}`;
+  
+  const lastItem = await Inventory.findOne({ item_code: new RegExp(`^${prefix}`) }).sort({ item_code: -1 });
+  
+  let seq = 1;
+  if (lastItem) {
+    const match = lastItem.item_code.match(/(\d{5})$/);
+    if (match) seq = parseInt(match[1]) + 1;
+  }
+  
+  return `${prefix}${String(seq).padStart(5, '0')}`;
+};
+
+// POST /api/inventory — Create Item (MERGED & FIXED)
 router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const data = { ...req.body, added_by: req.user!.id };
-    // Auto-generate barcode from item_code if not provided
-    if (!data.barcode) data.barcode = data.item_code;
+
+    // Auto-generate item_code if missing, empty, or set to placeholder
+    if (!data.item_code || data.item_code === 'AUTO-GENERATE' || data.item_code.trim() === '') {
+      data.item_code = await generateItemCode(data.category);
+    }
+    
+    // Ensure barcode matches the unique item code if not manually provided
+    if (!data.barcode) {
+      data.barcode = data.item_code;
+    }
 
     const item = await Inventory.create(data);
 
     // Log activity
     await Activity.create({
-      user_id: req.user!.id, user_name: req.user!.full_name,
-      action: 'inventory_add', entity_type: 'inventory', entity_id: item._id,
-      description: `Added ${item.item_name} (${item.item_code})`,
+      user_id: req.user!.id, 
+      user_name: req.user!.full_name,
+      action: 'inventory_add', 
+      entity_type: 'inventory', 
+      entity_id: item._id,
+      description: `Stock In: ${item.item_name} (${item.item_code})`,
     });
 
     // Emit socket event for real-time sync
@@ -113,8 +141,9 @@ router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRe
 
     res.status(201).json({ item });
   } catch (error: any) {
+    // Safely catch Duplicate Key error from MongoDB
     if (error.code === 11000) {
-      res.status(409).json({ error: 'Item code already exists.' });
+      res.status(409).json({ error: 'Item code already exists. Please try again.' });
       return;
     }
     console.error('Inventory create error:', error);

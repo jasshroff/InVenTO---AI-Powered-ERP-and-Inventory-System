@@ -12,7 +12,10 @@ export interface IInvoiceItem {
   stone_value: number;
   metal_rate: number;
   metal_value: number;
+  making_charge_pct: number;
   making_charge: number;
+  cost_price: number;
+  selling_price: number;
   item_total: number;
 }
 
@@ -64,7 +67,10 @@ const InvoiceItemSchema = new Schema<IInvoiceItem>({
   stone_value: { type: Number, default: 0 },
   metal_rate: Number,
   metal_value: Number,
+  making_charge_pct: { type: Number, default: 0 },
   making_charge: Number,
+  cost_price: { type: Number, default: 0 },
+  selling_price: { type: Number, default: 0 },
   item_total: Number,
 }, { _id: false });
 
@@ -104,7 +110,6 @@ const InvoiceSchema = new Schema<IInvoice>({
   notes: { type: String, default: '' },
 }, { timestamps: true });
 
-InvoiceSchema.index({ invoice_number: 1 });
 InvoiceSchema.index({ customer_id: 1 });
 InvoiceSchema.index({ billing_type: 1 });
 InvoiceSchema.index({ invoice_date: -1 });

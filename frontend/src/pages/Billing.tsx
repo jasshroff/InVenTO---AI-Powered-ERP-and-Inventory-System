@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
 import { billingAPI, inventoryAPI, customerAPI } from '../services/api';
 import { Plus, Search, Printer, Receipt, Eye, ArrowRightLeft, RotateCcw, FileCheck } from 'lucide-react';
@@ -55,15 +56,36 @@ export default function Billing() {
     if (billItems.find(b => b.inventory_id === (item._id || item.id))) return;
     const id = item._id || item.id;
     const metalValue = item.net_weight * item.metal_rate;
-    const makingTotal = item.making_charge_type === 'per_gram' ? item.making_charge * item.net_weight : item.making_charge;
+    // Default making charge is 0 until user enters a percentage
     setBillItems([...billItems, {
       inventory_id: id, item_name: item.item_name, category: item.category,
       huid: item.huid, purity: item.purity, gross_weight: item.gross_weight,
       net_weight: item.net_weight, stone_weight: item.stone_weight || 0,
       stone_value: item.stone_value || 0, metal_rate: item.metal_rate,
-      metal_value: metalValue, making_charge: makingTotal || item.making_charge,
-      item_total: metalValue + makingTotal + (item.stone_value || 0),
+      metal_value: metalValue, making_charge_pct: 0, making_charge: 0,
+      cost_price: 0, selling_price: metalValue + (item.stone_value || 0),
+      item_total: metalValue + (item.stone_value || 0),
     }]);
+  };
+
+  const updateItemField = (idx: number, field: string, value: string) => {
+    const updated = [...billItems];
+    const item = updated[idx];
+    const numValue = Number(value);
+    
+    if (field === 'making_charge_pct') {
+      item.making_charge_pct = numValue;
+      item.making_charge = Math.round(item.metal_value * (numValue / 100));
+      item.item_total = item.metal_value + item.making_charge + (item.stone_value || 0);
+      item.selling_price = item.item_total; // Default selling price updates automatically unless overwritten
+    } else if (field === 'cost_price') {
+      item.cost_price = numValue;
+    } else if (field === 'selling_price') {
+      item.selling_price = numValue;
+      item.item_total = numValue; // Override total with custom selling price
+    }
+    
+    setBillItems(updated);
   };
 
   const removeFromBill = (idx: number) => setBillItems(billItems.filter((_, i) => i !== idx));
@@ -189,9 +211,9 @@ export default function Billing() {
         </div>
 
         {/* Create Invoice Modal */}
-        {showCreate && (
+        {showCreate && createPortal(
           <div className="modal-overlay" onClick={() => setShowCreate(false)}>
-            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 950, maxHeight: '92vh' }}>
+            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 950 }}>
               <div className="modal-header">
                 <h2>Create {billingType === 'approval' ? 'Approval Note' : 'Sale Invoice'}</h2>
                 <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)}>✕</button>
@@ -247,10 +269,10 @@ export default function Billing() {
                 </div>
 
                 {billItems.length > 0 && (
-                  <div className="data-table-container" style={{ marginTop: 16, marginBottom: 16 }}>
-                    <table className="data-table">
+                  <div className="data-table-container" style={{ marginTop: 16, marginBottom: 16, overflowX: 'auto' }}>
+                    <table className="data-table" style={{ minWidth: 900 }}>
                       <thead>
-                        <tr><th>Item</th><th>Cat</th><th>Purity</th><th>Net Wt</th><th>Rate/g</th><th>Metal Val</th><th>Making</th><th>Total</th><th></th></tr>
+                        <tr><th>Item</th><th>Cat</th><th>Purity</th><th>Net Wt</th><th>Rate/g</th><th>Metal Val</th><th>Making (%)</th><th>Making (₹)</th><th>Cost (₹)</th><th>Selling (₹)</th><th></th></tr>
                       </thead>
                       <tbody>
                         {billItems.map((item, idx) => (
@@ -258,8 +280,17 @@ export default function Billing() {
                             <td>{item.item_name}</td>
                             <td><span className={`cell-category ${item.category}`}>{item.category}</span></td>
                             <td>{item.purity}</td><td>{item.net_weight}g</td><td>₹{item.metal_rate}</td>
-                            <td>{formatCurrency(item.metal_value)}</td><td>{formatCurrency(item.making_charge)}</td>
-                            <td style={{ fontWeight: 700 }}>{formatCurrency(item.item_total)}</td>
+                            <td>{formatCurrency(item.metal_value)}</td>
+                            <td>
+                              <input type="number" className="form-input" style={{ width: 60, padding: '4px 8px' }} placeholder="%" value={item.making_charge_pct || ''} onChange={e => updateItemField(idx, 'making_charge_pct', e.target.value)} />
+                            </td>
+                            <td>{formatCurrency(item.making_charge)}</td>
+                            <td>
+                              <input type="number" className="form-input" style={{ width: 80, padding: '4px 8px' }} value={item.cost_price || ''} onChange={e => updateItemField(idx, 'cost_price', e.target.value)} />
+                            </td>
+                            <td>
+                              <input type="number" className="form-input" style={{ width: 90, padding: '4px 8px', fontWeight: 700, color: 'var(--text-gold)' }} value={item.selling_price || ''} onChange={e => updateItemField(idx, 'selling_price', e.target.value)} />
+                            </td>
                             <td><button className="btn btn-danger btn-sm" onClick={() => removeFromBill(idx)}>✕</button></td>
                           </tr>
                         ))}
@@ -294,7 +325,8 @@ export default function Billing() {
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
     </>

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
 import { messagingAPI } from '../services/api';
 import { Send, MessageSquare, Phone, Users, CheckCircle, XCircle, Clock, Plus, Zap, Megaphone } from 'lucide-react';
@@ -154,9 +155,9 @@ export default function Messaging() {
         </div>
 
         {/* Create Campaign Modal */}
-        {showCreate && (
+        {showCreate && createPortal(
           <div className="modal-overlay" onClick={() => setShowCreate(false)}>
-            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 750, maxHeight: '90vh' }}>
+            <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 750 }}>
               <div className="modal-header">
                 <h2>Create Campaign</h2>
                 <button className="btn btn-ghost btn-icon" onClick={() => setShowCreate(false)}>✕</button>
@@ -227,7 +228,8 @@ export default function Messaging() {
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
     </>

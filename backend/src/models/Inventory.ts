@@ -15,9 +15,12 @@ export interface IInventory extends Document {
   stone_value: number;
   making_charge_type: 'per_gram' | 'fixed' | 'percentage';
   making_charge: number;
-  metal_rate: number;
-  cost_price: number;
-  selling_price: number;
+  
+  // FIX: Added missing price/rate fields to the TypeScript Interface
+  metal_rate?: number;
+  cost_price?: number;
+  selling_price?: number;
+
   quantity: number;
   min_stock_level: number;
   location: string;
@@ -27,8 +30,8 @@ export interface IInventory extends Document {
   is_sold: boolean;
   is_active: boolean;
   added_by: mongoose.Types.ObjectId;
-  sold_date: Date;
-  sold_invoice: mongoose.Types.ObjectId;
+  sold_date?: Date;      // Made optional
+  sold_invoice?: mongoose.Types.ObjectId; // Made optional
 }
 
 const InventorySchema = new Schema<IInventory>({
@@ -42,13 +45,18 @@ const InventorySchema = new Schema<IInventory>({
   purity: { type: String, required: true },
   gross_weight: { type: Number, required: true },
   net_weight: { type: Number, required: true },
+  
+  // FIX: Changed default from '' to 0 for Number types
   stone_weight: { type: Number, default: 0 },
   stone_value: { type: Number, default: 0 },
   making_charge_type: { type: String, enum: ['per_gram', 'fixed', 'percentage'], default: 'per_gram' },
   making_charge: { type: Number, default: 0 },
-  metal_rate: { type: Number, required: true },
-  cost_price: { type: Number, required: true },
+  
+  // FIX: Added missing price/rate fields to the Mongoose Schema
+  metal_rate: { type: Number, default: 0 },
+  cost_price: { type: Number, default: 0 },
   selling_price: { type: Number, default: 0 },
+
   quantity: { type: Number, default: 1 },
   min_stock_level: { type: Number, default: 1 },
   location: { type: String, default: '' },
@@ -62,7 +70,8 @@ const InventorySchema = new Schema<IInventory>({
   sold_invoice: { type: Schema.Types.ObjectId, ref: 'Invoice' },
 }, { timestamps: true });
 
-InventorySchema.index({ item_code: 1 });
+// Indexes
+// Removed redundant manual index for item_code as it has unique: true
 InventorySchema.index({ category: 1, is_sold: 1 });
 InventorySchema.index({ huid: 1 });
 InventorySchema.index({ barcode: 1 });

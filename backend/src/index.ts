@@ -2,11 +2,16 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import http from 'http';
+import path from 'path';
 import { Server as SocketIOServer } from 'socket.io';
 
-import { connectDB } from './config/db';
+// Load Env vars at the very top
+dotenv.config({ path: path.resolve(__dirname, '../.env') });
+
+import connectDB from './config/db';
 import { errorHandler } from './middleware/errorHandler';
 
+// Route Imports
 import authRoutes from './routes/auth';
 import inventoryRoutes from './routes/inventory';
 import customerRoutes from './routes/customers';
@@ -17,25 +22,33 @@ import dashboardRoutes from './routes/dashboard';
 import accountingRoutes from './routes/accounting';
 import messagingRoutes from './routes/messaging';
 
-dotenv.config();
-
 const app = express();
 const server = http.createServer(app);
 
 // Socket.io setup
+const allowedOrigins = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://192.168.1.102:5173',
+  ...(process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') : [])
+];
+
 const io = new SocketIOServer(server, {
   cors: {
-    origin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+    origin: allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'DELETE'],
   },
 });
 
 // Middleware
-app.use(cors({ origin: process.env.CORS_ORIGIN || 'http://localhost:5173' }));
+app.use(cors({
+  origin: allowedOrigins,
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization']
+}));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
-
-// Make io accessible to routes
 app.set('io', io);
 
 // Routes
@@ -49,64 +62,40 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/accounting', accountingRoutes);
 app.use('/api/messaging', messagingRoutes);
 
-// Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'OK', service: 'InVenTO API', database: 'MongoDB', timestamp: new Date().toISOString() });
+  res.json({ status: 'OK', database: 'Connected', timestamp: new Date().toISOString() });
 });
 
-// Error handler
 app.use(errorHandler);
 
-// Socket.io connections
+// Socket Logic
 io.on('connection', (socket) => {
   console.log(`🔌 Client connected: ${socket.id}`);
-
-  socket.on('join_room', (room: string) => {
-    socket.join(room);
-    console.log(`${socket.id} joined room: ${room}`);
-  });
-
-  socket.on('inventory_update', (data) => {
-    io.emit('inventory_changed', data);
-  });
-
-  socket.on('new_invoice', (data) => {
-    io.emit('invoice_created', data);
-  });
-
-  socket.on('stock_alert', (data) => {
-    io.emit('stock_alert_notification', data);
-  });
-
-  socket.on('accounting_update', (data) => {
-    io.emit('accounting_changed', data);
-  });
-
-  socket.on('disconnect', () => {
-    console.log(`🔌 Client disconnected: ${socket.id}`);
-  });
+  socket.on('disconnect', () => console.log(`🔌 Client disconnected`));
 });
 
-// Connect to MongoDB and start server
+// Start Procedure
 const PORT = parseInt(process.env.PORT || '5000');
 
-connectDB().then(() => {
-  server.listen(PORT, () => {
-    console.log(`
-╔══════════════════════════════════════════════════╗
-║            InVenTO API Server v2.0               ║
-║   AI-Powered Jewellery Store ERP System          ║
-╠══════════════════════════════════════════════════╣
-║   Port:       ${PORT}                                ║
-║   Database:   MongoDB                            ║
-║   Socket.IO:  Enabled (Real-time Sync)           ║
-║   Mode:       ${(process.env.NODE_ENV || 'development').padEnd(19)}          ║
-╚══════════════════════════════════════════════════╝
-    `);
-  });
-}).catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+const startServer = async () => {
+  try {
+    await connectDB();
+    server.listen(PORT, () => {
+      console.log(`
+      ╔══════════════════════════════════════════════════╗
+      ║            InVenTO API Server v2.0               ║
+      ╠══════════════════════════════════════════════════╣
+      ║   Port:       ${PORT}                                ║
+      ║   Mode:       ${(process.env.NODE_ENV || 'development')}                ║
+      ╚══════════════════════════════════════════════════╝
+      `);
+    });
+  } catch (err) {
+    console.error('💥 Critical Failure: Could not start server', err);
+    process.exit(1);
+  }
+};
+
+startServer();
 
 export { app, server, io };

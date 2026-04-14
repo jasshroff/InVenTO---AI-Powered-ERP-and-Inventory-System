@@ -2,7 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom
 import { useSelector } from 'react-redux';
 import { Toaster } from 'react-hot-toast';
 import { Settings } from 'lucide-react';
-import { lazy } from 'react';
+import { lazy, Suspense } from 'react'; // Added Suspense
 import type { RootState } from './store';
 
 // Layout & Components
@@ -21,7 +21,16 @@ const InvoicePrint = lazy(() => import('./pages/InvoicePrint'));
 const Accounting = lazy(() => import('./pages/Accounting'));
 const Messaging = lazy(() => import('./pages/Messaging'));
 
-
+// 1. Loading Fallback Component
+const PageLoader = () => (
+  <div style={{ 
+    display: 'flex', height: '80vh', width: '100%', 
+    alignItems: 'center', justifyContent: 'center' 
+  }}>
+    <div className="loader" /> {/* Ensure you have a CSS loader defined */}
+    <p style={{ marginLeft: 10, color: 'var(--text-muted)' }}>Loading module...</p>
+  </div>
+);
 
 // Auth Check Wrapper
 const AuthRoute = () => {
@@ -48,9 +57,14 @@ const RoleRoute = ({ allowedRoles }: { allowedRoles: string[] }) => {
 // Layout Wrapper
 const AppLayoutWrapper = () => (
   <div className="app-layout">
-    <Sidebar />
+    <Suspense fallback={<div className="sidebar-skeleton" />}>
+      <Sidebar />
+    </Suspense>
     <div className="main-content">
-      <Outlet />
+      {/* 2. Added Suspense here to wrap page transitions */}
+      <Suspense fallback={<PageLoader />}>
+        <Outlet />
+      </Suspense>
     </div>
   </div>
 );
@@ -64,36 +78,40 @@ export default function App() {
         error: { iconTheme: { primary: 'var(--error)', secondary: '#fff' } },
       }} />
       <BrowserRouter>
-        <Routes>
-          <Route path="/login" element={<Login />} />
-          
-          {/* Protected Routes that need Auth */}
-          <Route element={<AuthRoute />}>
+        {/* 3. Global Suspense for top-level routes like Login */}
+        <Suspense fallback={<div className="full-page-loader" />}>
+          <Routes>
+            <Route path="/login" element={<Login />} />
             
-            {/* Standard App Pages with Sidebar Layout */}
-            <Route element={<AppLayoutWrapper />}>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/inventory" element={<Inventory />} />
-              <Route path="/customers" element={<Customers />} />
-              <Route path="/billing" element={<Billing />} />
-              <Route path="/tags" element={<Tags />} />
-              
-              {/* Admin / Manager Only with Sidebar Layout */}
-              <Route element={<RoleRoute allowedRoles={['admin', 'manager']} />}>
-                <Route path="/staff" element={<Staff />} />
-                <Route path="/analytics" element={<Analytics />} />
-                <Route path="/accounting" element={<Accounting />} />
-                <Route path="/messaging" element={<Messaging />} />
-                <Route path="/settings" element={<div className="page-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', flexDirection: 'column', gap: 20, color: 'var(--text-muted)' }}><Settings size={64} style={{ opacity: 0.2 }}/><h2>Settings Configuration</h2><p>System settings panel under development.</p></div>} />
+            <Route element={<AuthRoute />}>
+              <Route element={<AppLayoutWrapper />}>
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/inventory" element={<Inventory />} />
+                <Route path="/customers" element={<Customers />} />
+                <Route path="/billing" element={<Billing />} />
+                <Route path="/tags" element={<Tags />} />
+                
+                <Route element={<RoleRoute allowedRoles={['admin', 'manager']} />}>
+                  <Route path="/staff" element={<Staff />} />
+                  <Route path="/analytics" element={<Analytics />} />
+                  <Route path="/accounting" element={<Accounting />} />
+                  <Route path="/messaging" element={<Messaging />} />
+                  <Route path="/settings" element={
+                    <div className="page-container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', flexDirection: 'column', gap: 20, color: 'var(--text-muted)' }}>
+                      <Settings size={64} style={{ opacity: 0.2 }}/>
+                      <h2>Settings Configuration</h2>
+                      <p>System settings panel under development.</p>
+                    </div>
+                  } />
+                </Route>
               </Route>
-            </Route>
 
-            {/* Special Print Routes (NO Sidebar Layout) */}
-            <Route path="/invoice/:id" element={<InvoicePrint />} />
-          </Route>
-          
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+              <Route path="/invoice/:id" element={<InvoicePrint />} />
+            </Route>
+            
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </>
   );

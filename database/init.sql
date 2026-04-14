@@ -32,7 +32,7 @@ CREATE TABLE customers (
     email VARCHAR(100),
     address TEXT,
     city VARCHAR(50),
-    state VARCHAR(50) DEFAULT 'Gujarat',
+    state VARCHAR(50) DEFAULT '',
     pincode VARCHAR(10),
     gst_number VARCHAR(20),
     pan_number VARCHAR(15),
@@ -66,9 +66,6 @@ CREATE TABLE inventory (
     stone_value DECIMAL(12,2) DEFAULT 0,
     making_charge_type VARCHAR(20) DEFAULT 'per_gram' CHECK (making_charge_type IN ('per_gram', 'fixed', 'percentage')),
     making_charge DECIMAL(12,2) DEFAULT 0,
-    metal_rate DECIMAL(12,2) NOT NULL, -- rate per gram at time of entry
-    cost_price DECIMAL(15,2) NOT NULL,
-    selling_price DECIMAL(15,2),
     quantity INTEGER DEFAULT 1,
     min_stock_level INTEGER DEFAULT 1,
     location VARCHAR(50), -- shelf/rack location

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
 import { staffAPI, authAPI } from '../services/api';
 import { useSelector } from 'react-redux';
@@ -97,7 +98,7 @@ export default function Staff() {
           </table>
         </div>
 
-        {showModal && (
+        {showModal && createPortal(
           <div className="modal-overlay" onClick={() => setShowModal(false)}>
             <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 540 }}>
               <div className="modal-header">
@@ -130,7 +131,8 @@ export default function Staff() {
                 <button className="btn btn-primary" onClick={handleSave}>{isNewUser ? 'Create' : 'Update'}</button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
     </>

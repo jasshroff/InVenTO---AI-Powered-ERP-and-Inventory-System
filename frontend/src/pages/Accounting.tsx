@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
 import { accountingAPI } from '../services/api';
 import { BookOpen, Plus, TrendingUp, TrendingDown, IndianRupee, Calendar, Wallet, ArrowUpRight, ArrowDownRight, ReceiptText } from 'lucide-react';
@@ -258,7 +259,7 @@ export default function Accounting() {
         )}
 
         {/* Create Entry Modal */}
-        {showModal && (
+        {showModal && createPortal(
           <div className="modal-overlay" onClick={() => setShowModal(false)}>
             <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 640 }}>
               <div className="modal-header">
@@ -326,7 +327,8 @@ export default function Accounting() {
                 </button>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         )}
       </div>
     </>
