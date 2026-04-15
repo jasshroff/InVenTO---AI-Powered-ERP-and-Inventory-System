@@ -1,16 +1,22 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'http://192.168.1.102:5000/api';
+const getDynamicUrl = (port: string, pathPrefix: string) => {
+  if (typeof window === 'undefined') return `http://localhost:${port}/api`;
+  return `http://${window.location.hostname}:${port}${pathPrefix}`;
+};
+
+const API_BASE = getDynamicUrl('5001', '/api');
+const AI_BASE = getDynamicUrl('8000', '/api');
 
 const api = axios.create({
   baseURL: API_BASE,
+  withCredentials: true, // Crucial for cross-origin requests
   headers: {
     'Content-Type': 'application/json',
   },
 });
 
-// Important: Add this to help debug if the URL is correct
-console.log("Connecting to Backend at:", API_BASE);
+console.log("🚀 API Base URL:", API_BASE);
 
 // Attach token to every request
 api.interceptors.request.use((config) => {
@@ -28,20 +34,23 @@ api.interceptors.response.use(
     if (error.response?.status === 401) {
       localStorage.removeItem('invento_token');
       localStorage.removeItem('invento_user');
-      window.location.href = '/login';
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(error);
   }
 );
 
-// Auth
+/** * API Objects 
+ */
+
 export const authAPI = {
   login: (email: string, password: string) => api.post('/auth/login', { email, password }),
   getMe: () => api.get('/auth/me'),
   register: (data: any) => api.post('/auth/register', data),
 };
 
-// Inventory
 export const inventoryAPI = {
   list: (params?: any) => api.get('/inventory', { params }),
   get: (id: string) => api.get(`/inventory/${id}`),
@@ -52,7 +61,6 @@ export const inventoryAPI = {
   barcode: (id: string) => `${API_BASE}/inventory/${id}/barcode`,
 };
 
-// Customers
 export const customerAPI = {
   list: (params?: any) => api.get('/customers', { params }),
   get: (id: string) => api.get(`/customers/${id}`),
@@ -67,7 +75,6 @@ export const customerAPI = {
   },
 };
 
-// Billing
 export const billingAPI = {
   list: (params?: any) => api.get('/billing', { params }),
   get: (id: string) => api.get(`/billing/${id}`),
@@ -76,7 +83,6 @@ export const billingAPI = {
   returnApproval: (id: string) => api.put(`/billing/${id}/return`),
 };
 
-// Staff
 export const staffAPI = {
   list: () => api.get('/staff'),
   get: (id: string) => api.get(`/staff/${id}`),
@@ -85,20 +91,17 @@ export const staffAPI = {
   delete: (id: string) => api.delete(`/staff/${id}`),
 };
 
-// Tags
 export const tagAPI = {
   list: (params?: any) => api.get('/tags', { params }),
   generate: (inventory_ids: string[]) => api.post('/tags/generate', { inventory_ids }),
   markPrinted: (id: string) => api.put(`/tags/${id}/print`),
 };
 
-// Dashboard
 export const dashboardAPI = {
   stats: () => api.get('/dashboard/stats'),
   monthlySales: () => api.get('/dashboard/monthly-sales'),
 };
 
-// Accounting
 export const accountingAPI = {
   list: (params?: any) => api.get('/accounting', { params }),
   daybook: () => api.get('/accounting/daybook'),
@@ -108,7 +111,6 @@ export const accountingAPI = {
   delete: (id: string) => api.delete(`/accounting/${id}`),
 };
 
-// Messaging
 export const messagingAPI = {
   list: () => api.get('/messaging'),
   get: (id: string) => api.get(`/messaging/${id}`),
@@ -117,14 +119,14 @@ export const messagingAPI = {
   create: (data: any) => api.post('/messaging', data),
 };
 
-// AI Analytics
+// Fixed AI API to use the logic-processed AI_BASE
 export const aiAPI = {
-  salesTrends: () => axios.get(`${import.meta.env.VITE_AI_URL || 'http://localhost:8000'}/api/ai/sales-trends`),
-  inventoryInsights: () => axios.get(`${import.meta.env.VITE_AI_URL || 'http://localhost:8000'}/api/ai/inventory-insights`),
-  revenueForecast: () => axios.get(`${import.meta.env.VITE_AI_URL || 'http://localhost:8000'}/api/ai/revenue-forecast`),
-  customerInsights: () => axios.get(`${import.meta.env.VITE_AI_URL || 'http://localhost:8000'}/api/ai/customer-insights`),
-  seasonalDemand: () => axios.get(`${import.meta.env.VITE_AI_URL || 'http://localhost:8000'}/api/ai/seasonal-demand`),
-  recommendations: () => axios.get(`${import.meta.env.VITE_AI_URL || 'http://localhost:8000'}/api/ai/recommendations`),
+  salesTrends: () => axios.get(`${AI_BASE}/ai/sales-trends`),
+  inventoryInsights: () => axios.get(`${AI_BASE}/ai/inventory-insights`),
+  revenueForecast: () => axios.get(`${AI_BASE}/ai/revenue-forecast`),
+  customerInsights: () => axios.get(`${AI_BASE}/ai/customer-insights`),
+  seasonalDemand: () => axios.get(`${AI_BASE}/ai/seasonal-demand`),
+  recommendations: () => axios.get(`${AI_BASE}/ai/recommendations`),
 };
 
 export default api;
