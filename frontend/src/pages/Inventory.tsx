@@ -44,7 +44,7 @@ export default function Inventory() {
     making_charge: '', 
     quantity: '1', 
     min_stock_level: '1', 
-    location: '', 
+    location: '',
     supplier: '', 
     description: ''
   };
