@@ -1,79 +1,63 @@
-version: '3.8'
+# InVenTO — full stack
+#   docker compose up -d --build
+# Frontend: http://localhost:5173   API: http://localhost:5001/api   AI: http://localhost:8000
 
 services:
-  # MongoDB Database
   mongodb:
     image: mongo:7.0
     container_name: invento-mongodb
     restart: unless-stopped
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"   # host access for Compass etc.; localhost only
     volumes:
       - mongo_data:/data/db
     environment:
       MONGO_INITDB_DATABASE: invento
-    networks:
-      - invento-net
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
 
-  # Node.js Backend API
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    build: ./backend
     container_name: invento-backend
     restart: unless-stopped
     ports:
-      - "5000:5000"
+      - "5001:5001"   # frontend calls <host>:5001/api
     environment:
       MONGO_URI: mongodb://mongodb:27017/invento
-      PORT: 5000
+      PORT: 5001
       NODE_ENV: production
-      JWT_SECRET: supersecretjwtkeyforinventosystem
-      JWT_EXPIRES_IN: 24h
-      CORS_ORIGIN: http://localhost:5173
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173}
     depends_on:
-      - mongodb
-    networks:
-      - invento-net
+      mongodb:
+        condition: service_healthy
 
-  # Python AI Service
   ai-service:
-    build:
-      context: ./ai-service
-      dockerfile: Dockerfile
+    build: ./ai-service
     container_name: invento-ai
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "8000:8000"   # frontend calls <host>:8000/api
     environment:
       MONGO_URI: mongodb://mongodb:27017/invento
-      PORT: 8000
     depends_on:
-      - mongodb
-    networks:
-      - invento-net
+      mongodb:
+        condition: service_healthy
 
-  # React Frontend
   frontend:
-    build:
-      context: ./frontend
-      dockerfile: Dockerfile
+    build: ./frontend
     container_name: invento-frontend
     restart: unless-stopped
     ports:
-      - "5173:5173"
-    environment:
-      VITE_API_URL: http://localhost:5000/api
-      VITE_AI_URL: http://localhost:8000
+      - "5173:80"
     depends_on:
       - backend
       - ai-service
-    networks:
-      - invento-net
 
 volumes:
   mongo_data:
-
-networks:
-  invento-net:
-    driver: bridge
