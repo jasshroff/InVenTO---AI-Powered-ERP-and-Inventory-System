@@ -1,11 +1,64 @@
 import { Router, Response } from 'express';
 import Customer from '../models/Customer';
 import { AuthRequest, authenticate, authorize } from '../middleware/auth';
+import { nextSequence } from '../models/Counter';
+import { getSettings } from '../utils/settings';
+import {
+  EMAIL_RE, GSTIN_RE, PAN_RE, PINCODE_RE, PHONE_RE, escapeRegex, guardObjectIdParam, normalizePhone, pick,
+} from '../utils/validation';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 
 const router = Router();
-const upload = multer({ storage: multer.memoryStorage() });
+guardObjectIdParam(router);
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
+
+const FIELDS = [
+  'full_name', 'phone', 'email', 'address', 'city', 'state', 'pincode', 'gst_number', 'pan_number',
+  'aadhar_number', 'date_of_birth', 'anniversary', 'notes',
+] as const;
+
+const sanitizeCustomer = (body: any, full: boolean) => {
+  const data: Record<string, any> = {};
+  for (const [k, v] of Object.entries(pick(body, FIELDS))) data[k] = String(v ?? '').trim();
+  const errors: string[] = [];
+
+  if (data.phone !== undefined) data.phone = normalizePhone(data.phone);
+  if (data.gst_number) data.gst_number = data.gst_number.toUpperCase();
+  if (data.pan_number) data.pan_number = data.pan_number.toUpperCase();
+  if (data.aadhar_number) data.aadhar_number = data.aadhar_number.replace(/\s/g, '');
+
+  if (full && !data.full_name) errors.push('Full name is required.');
+  if (full && !data.phone) errors.push('Phone number is required.');
+  if (data.full_name === '') errors.push('Full name cannot be empty.');
+  if (data.phone !== undefined && data.phone !== '' && !PHONE_RE.test(data.phone)) errors.push('Phone must be a valid 10-digit mobile number.');
+  if (data.phone === '' && !full) errors.push('Phone number cannot be empty.');
+  if (data.email && !EMAIL_RE.test(data.email)) errors.push('Email address is not valid.');
+  if (data.pincode && !PINCODE_RE.test(data.pincode)) errors.push('Pincode must be 6 digits.');
+  if (data.gst_number && !GSTIN_RE.test(data.gst_number)) errors.push('Customer GSTIN is not valid.');
+  if (data.pan_number && !PAN_RE.test(data.pan_number)) errors.push('PAN must look like ABCDE1234F.');
+  if (data.aadhar_number && !/^\d{12}$/.test(data.aadhar_number)) errors.push('Aadhaar must be 12 digits.');
+  return { data, errors };
+};
+
+const generateCustomerCode = async (): Promise<string> => {
+  const settings = await getSettings();
+  const prefix = settings.customer_code_prefix || 'CUST';
+  const seq = await nextSequence(`customer:${prefix}`);
+  return `${prefix}-${String(seq).padStart(5, '0')}`;
+};
+
+/** Create with a fresh code, skipping codes already taken (e.g. by imports). */
+const createWithCode = async (data: Record<string, any>) => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      return await Customer.create({ ...data, customer_code: await generateCustomerCode() });
+    } catch (err: any) {
+      if (err.code !== 11000 || !err.keyPattern?.customer_code) throw err;
+    }
+  }
+  throw new Error('Could not allocate a customer code');
+};
 
 // GET /api/customers — List all customers
 router.get('/', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
@@ -14,17 +67,14 @@ router.get('/', authenticate, async (req: AuthRequest, res: Response): Promise<v
     const filter: any = { is_active: true };
 
     if (search) {
-      filter.$or = [
-        { full_name: { $regex: search, $options: 'i' } },
-        { phone: { $regex: search, $options: 'i' } },
-        { customer_code: { $regex: search, $options: 'i' } },
-        { email: { $regex: search, $options: 'i' } },
-      ];
+      const re = { $regex: escapeRegex(String(search)), $options: 'i' };
+      filter.$or = [{ full_name: re }, { phone: re }, { customer_code: re }, { email: re }, { city: re }];
     }
 
-    const skip = (parseInt(page as string) - 1) * parseInt(limit as string);
+    const pageNum = Math.max(1, parseInt(page as string) || 1);
+    const limitNum = Math.min(1000, Math.max(1, parseInt(limit as string) || 50));
     const [customers, total] = await Promise.all([
-      Customer.find(filter).sort({ createdAt: -1 }).skip(skip).limit(parseInt(limit as string)),
+      Customer.find(filter).sort({ createdAt: -1 }).skip((pageNum - 1) * limitNum).limit(limitNum),
       Customer.countDocuments(filter),
     ]);
 
@@ -87,17 +137,19 @@ router.post('/import', authenticate, authorize('admin', 'manager'), upload.singl
     let skipped = 0;
 
     for (const row of rows) {
-      const customerCode = row['Customer Code'] || row['customer_code'] || `CUST-${Date.now()}-${imported}`;
-      const fullName = row['Full Name'] || row['full_name'] || row['Name'] || '';
-      const phone = String(row['Phone'] || row['phone'] || '');
+      const givenCode = String(row['Customer Code'] || row['customer_code'] || '').trim();
+      const fullName = String(row['Full Name'] || row['full_name'] || row['Name'] || '').trim();
+      const phone = normalizePhone(String(row['Phone'] || row['phone'] || ''));
 
-      if (!fullName || !phone) { skipped++; continue; }
+      if (!fullName || !PHONE_RE.test(phone)) { skipped++; continue; }
 
-      const existing = await Customer.findOne({ $or: [{ customer_code: customerCode }, { phone }] });
+      const existing = await Customer.findOne({
+        is_active: true,
+        $or: [{ phone }, ...(givenCode ? [{ customer_code: givenCode }] : [])],
+      });
       if (existing) { skipped++; continue; }
 
-      await Customer.create({
-        customer_code: customerCode,
+      const record = {
         full_name: fullName,
         phone,
         email: row['Email'] || row['email'] || '',
@@ -111,7 +163,12 @@ router.post('/import', authenticate, authorize('admin', 'manager'), upload.singl
         date_of_birth: row['Date of Birth'] || row['date_of_birth'] || '',
         anniversary: row['Anniversary'] || row['anniversary'] || '',
         notes: row['Notes'] || row['notes'] || '',
-      });
+      };
+      if (givenCode && !(await Customer.exists({ customer_code: givenCode }))) {
+        await Customer.create({ ...record, customer_code: givenCode });
+      } else {
+        await createWithCode(record);
+      }
       imported++;
     }
 
@@ -136,18 +193,18 @@ router.get('/:id', authenticate, async (req: AuthRequest, res: Response): Promis
 // POST /api/customers
 router.post('/', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { customer_code, full_name, phone } = req.body;
-    if (!customer_code || !full_name || !phone) {
-      res.status(400).json({ error: 'Customer code, Full name, and Phone are mandatory.' });
+    const { data, errors } = sanitizeCustomer(req.body, true);
+    if (errors.length) { res.status(400).json({ error: errors[0], errors }); return; }
+
+    const duplicate = await Customer.findOne({ phone: data.phone, is_active: true });
+    if (duplicate) {
+      res.status(409).json({ error: `${duplicate.full_name} (${duplicate.customer_code}) already uses this phone number.` });
       return;
     }
-    const customer = await Customer.create(req.body);
+
+    const customer = await createWithCode(data);
     res.status(201).json({ customer });
   } catch (error: any) {
-    if (error.code === 11000) {
-      res.status(409).json({ error: 'Customer code already exists.' });
-      return;
-    }
     console.error('Customer create error:', error);
     res.status(500).json({ error: 'Internal server error.' });
   }
@@ -156,12 +213,18 @@ router.post('/', authenticate, async (req: AuthRequest, res: Response): Promise<
 // PUT /api/customers/:id
 router.put('/:id', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { customer_code, full_name, phone } = req.body;
-    if (!customer_code || !full_name || !phone) {
-      res.status(400).json({ error: 'Customer code, Full name, and Phone are mandatory.' });
-      return;
+    const { data, errors } = sanitizeCustomer(req.body, false);
+    if (errors.length) { res.status(400).json({ error: errors[0], errors }); return; }
+
+    if (data.phone) {
+      const duplicate = await Customer.findOne({ phone: data.phone, is_active: true, _id: { $ne: req.params.id } });
+      if (duplicate) {
+        res.status(409).json({ error: `${duplicate.full_name} (${duplicate.customer_code}) already uses this phone number.` });
+        return;
+      }
     }
-    const customer = await Customer.findByIdAndUpdate(req.params.id, req.body, { new: true });
+
+    const customer = await Customer.findByIdAndUpdate(req.params.id, data, { new: true });
     if (!customer) { res.status(404).json({ error: 'Customer not found.' }); return; }
     res.json({ customer });
   } catch (error) {

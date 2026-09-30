@@ -6,3 +6,5 @@ numpy
 python-dotenv
 yfinance
 pandas
+PyJWT
+tzdata

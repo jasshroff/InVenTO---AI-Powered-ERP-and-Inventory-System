@@ -1,280 +1,378 @@
-from fastapi import FastAPI
+"""InVenTO AI service — sales analytics, forecasting and stocking recommendations
+computed from the store's own MongoDB data."""
+
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+import os
+
+import jwt
+import numpy as np
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pymongo import MongoClient
-from datetime import datetime, timedelta
-import os
-import random
 
-app = FastAPI(title="InVenTO AI Service", version="2.0.0")
+app = FastAPI(title="InVenTO AI Service", version="3.0.0")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-# MongoDB connection
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/invento")
-client = None
-db = None
+JWT_SECRET = os.getenv("JWT_SECRET", "invento_jwt_secret")
+TZ_NAME = os.getenv("TZ", "Asia/Kolkata")
+TZ = ZoneInfo(TZ_NAME)
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-def get_db():
-    global client, db
-    if client is None:
-        try:
-            client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000)
-            db = client.invento
-            client.server_info()  # test connection
-            print("✅ AI Service connected to MongoDB")
-        except Exception as e:
-            print(f"⚠️ MongoDB not available: {e}. Using demo mode.")
-            db = None
-    return db
+_client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000, tz_aware=True)
+db = _client.get_default_database(default="invento")
+
+
+def require_user(authorization: str = Header(default="")):
+    """Accept the same JWT the main API issues, so analytics aren't publicly readable."""
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing token")
+    try:
+        return jwt.decode(authorization[7:], JWT_SECRET, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+
+
+def now():
+    return datetime.now(TZ)
+
+
+def month_keys(count: int):
+    """The last `count` months as YYYY-MM strings, oldest first (current month last)."""
+    today = now()
+    keys = []
+    y, m = today.year, today.month
+    for _ in range(count):
+        keys.append(f"{y:04d}-{m:02d}")
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+    return keys[::-1]
+
+
+def label(key: str) -> str:
+    y, m = key.split("-")
+    return f"{MONTHS[int(m) - 1]} {y[2:]}"
+
+
+def product_name(category: str, sub_category: str | None) -> str:
+    cat = (category or "other").title()
+    sub = (sub_category or "").strip()
+    if not sub or sub == "other":
+        return f"{cat} Items"
+    return f"{cat} {sub.title()}"
+
+
+def monthly_revenue(months: int = 12):
+    since = now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    for _ in range(months - 1):
+        since = (since - timedelta(days=1)).replace(day=1)
+    rows = db.invoices.aggregate([
+        {"$match": {"billing_type": "sale", "payment_status": "paid", "invoice_date": {"$gte": since}}},
+        {"$group": {
+            "_id": {"$dateToString": {"format": "%Y-%m", "date": "$invoice_date", "timezone": TZ_NAME}},
+            "revenue": {"$sum": "$grand_total"},
+            "transactions": {"$sum": 1},
+        }},
+    ])
+    by_month = {r["_id"]: r for r in rows}
+    return [
+        {
+            "key": k,
+            "month": label(k),
+            "revenue": round(by_month.get(k, {}).get("revenue", 0), 2),
+            "transactions": by_month.get(k, {}).get("transactions", 0),
+        }
+        for k in month_keys(months)
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Indian jewellery demand calendar. Lunar festivals move each year, so events are
+# expressed as month windows rather than exact dates.
+# ---------------------------------------------------------------------------
+EVENTS = [
+    {"event": "Makar Sankranti / Pongal", "months": [1], "impact": "medium",
+     "focus": ["gold coin", "silver", "chain"],
+     "suggestion": "Gold coins, light chains and silver gifting items sell well around the harvest festivals."},
+    {"event": "Akshaya Tritiya", "months": [4, 5], "impact": "very_high",
+     "focus": ["gold coin", "chain", "mangalsutra", "bangle"],
+     "suggestion": "Considered the most auspicious day to buy gold — stock 22K chains, coins, mangalsutras and bangles."},
+    {"event": "Summer wedding muhurats", "months": [4, 5, 6], "impact": "high",
+     "focus": ["necklace", "bangle", "mangalsutra", "earring"],
+     "suggestion": "Bridal necklace sets, heavy bangles and mangalsutras see strong demand."},
+    {"event": "Raksha Bandhan", "months": [8], "impact": "medium",
+     "focus": ["silver", "bracelet", "pendant"],
+     "suggestion": "Silver rakhis, light bracelets and pendants are popular gifts."},
+    {"event": "Navratri & Dussehra", "months": [9, 10], "impact": "high",
+     "focus": ["silver", "earring", "anklet", "necklace"],
+     "suggestion": "Traditional and oxidised silver jewellery, earrings and anklets move quickly."},
+    {"event": "Dhanteras & Diwali", "months": [10, 11], "impact": "very_high",
+     "focus": ["gold coin", "chain", "bangle", "silver", "ring"],
+     "suggestion": "Peak buying season — gold coins, chains, bangles and silver articles. Ensure ample stock and staff."},
+    {"event": "Winter wedding season", "months": [11, 12, 1, 2], "impact": "very_high",
+     "focus": ["necklace", "bangle", "mangalsutra", "ring", "earring"],
+     "suggestion": "The biggest bridal season — bridal sets, bangles, rings and mangalsutras see 2–3× normal demand."},
+]
+
+# Typical relative demand (0–100) through the year for Indian jewellery retail.
+SEASON_PROFILE = {
+    1: (85, 30, 60), 2: (70, 35, 55), 3: (50, 25, 50), 4: (95, 85, 50), 5: (90, 45, 55), 6: (45, 15, 50),
+    7: (30, 10, 45), 8: (45, 55, 50), 9: (45, 65, 50), 10: (80, 95, 70), 11: (95, 90, 75), 12: (90, 55, 65),
+}
+
+
+def upcoming_events(within_months: int = 4):
+    today = now()
+    horizon = [((today.month - 1 + i) % 12) + 1 for i in range(within_months)]
+    out = []
+    for ev in EVENTS:
+        hit = next((i for i, m in enumerate(horizon) if m in ev["months"]), None)
+        if hit is None:
+            continue
+        window = ev["months"]
+        span = f"{MONTHS[window[0] - 1]}–{MONTHS[window[-1] - 1]}" if len(window) > 1 else MONTHS[window[0] - 1]
+        year = today.year + (1 if horizon[hit] < today.month else 0)
+        out.append({
+            **{k: ev[k] for k in ("event", "impact", "suggestion", "focus")},
+            "date": f"On now ({span})" if hit == 0 else f"{span} {year}",
+            "months_away": hit,
+        })
+    out.sort(key=lambda e: (e["months_away"], e["impact"] != "very_high"))
+    return out
+
+
+@app.get("/api/ai/health")
+def health():
+    try:
+        _client.admin.command("ping")
+        return {"status": "OK", "database": "Connected"}
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database unavailable")
 
 
 @app.get("/api/ai/sales-trends")
-async def sales_trends():
-    database = get_db()
-    if database:
-        try:
-            pipeline = [
-                {"$match": {"billing_type": "sale", "payment_status": "paid"}},
-                {"$group": {
-                    "_id": {"$dateToString": {"format": "%Y-%m", "date": "$invoice_date"}},
-                    "revenue": {"$sum": "$grand_total"},
-                    "transactions": {"$sum": 1}
-                }},
-                {"$sort": {"_id": -1}},
-                {"$limit": 12}
-            ]
-            results = list(database.invoices.aggregate(pipeline))
-            months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-            monthly_sales = []
-            for r in results:
-                m = int(r["_id"].split("-")[1]) - 1
-                monthly_sales.append({
-                    "month": months[m],
-                    "revenue": r["revenue"],
-                    "transactions": r["transactions"]
-                })
-
-            # Top categories
-            cat_pipeline = [
-                {"$match": {"billing_type": "sale"}},
-                {"$unwind": "$items"},
-                {"$group": {"_id": "$items.category", "value": {"$sum": 1}}},
-                {"$sort": {"value": -1}},
-                {"$limit": 5}
-            ]
-            cat_results = list(database.invoices.aggregate(cat_pipeline))
-            top_categories = [{"name": r["_id"].title(), "value": r["value"]} for r in cat_results]
-
-            return {
-                "monthly_sales": monthly_sales[::-1],
-                "top_categories": top_categories if top_categories else demo_categories()
-            }
-        except Exception as e:
-            print(f"Sales trends error: {e}")
-
+def sales_trends(_user=Depends(require_user)):
+    monthly = monthly_revenue(12)
+    cats = db.invoices.aggregate([
+        {"$match": {"billing_type": "sale", "payment_status": "paid"}},
+        {"$unwind": "$items"},
+        {"$group": {
+            "_id": {"category": "$items.category", "sub": "$items.sub_category"},
+            "value": {"$sum": "$items.item_total"},
+            "count": {"$sum": 1},
+        }},
+        {"$sort": {"value": -1}},
+    ])
+    top = [{"name": product_name(c["_id"].get("category"), c["_id"].get("sub")), "value": round(c["value"], 2), "count": c["count"]}
+           for c in cats]
+    if len(top) > 5:
+        rest = top[5:]
+        top = top[:5] + [{"name": "Others", "value": round(sum(r["value"] for r in rest), 2), "count": sum(r["count"] for r in rest)}]
     return {
-        "monthly_sales": demo_monthly_sales(),
-        "top_categories": demo_categories()
+        "monthly_sales": [{k: m[k] for k in ("month", "revenue", "transactions")} for m in monthly],
+        "top_categories": top,
+        "has_data": any(m["transactions"] for m in monthly),
     }
 
 
 @app.get("/api/ai/inventory-insights")
-async def inventory_insights():
-    database = get_db()
-    if database:
-        try:
-            slow = list(database.inventory.find(
-                {"is_active": True, "is_sold": False},
-                {"item_name": 1, "quantity": 1, "createdAt": 1}
-            ).sort("createdAt", 1).limit(5))
+def inventory_insights(_user=Depends(require_user)):
+    since = now() - timedelta(days=90)
+    fast = list(db.inventories.aggregate([
+        {"$match": {"is_sold": True, "sold_date": {"$gte": since}}},
+        {"$project": {
+            "category": 1, "sub_category": 1,
+            "days": {"$divide": [{"$subtract": ["$sold_date", "$createdAt"]}, 86400000]},
+        }},
+        {"$group": {
+            "_id": {"category": "$category", "sub": "$sub_category"},
+            "sold": {"$sum": 1},
+            "avg_days": {"$avg": "$days"},
+        }},
+        {"$sort": {"sold": -1, "avg_days": 1}},
+        {"$limit": 5},
+    ]))
+    fast_moving = [{
+        "item": product_name(f["_id"].get("category"), f["_id"].get("sub")),
+        "avg_days_sold": max(0, round(f["avg_days"] or 0)),
+        "sold_last_month": f["sold"],  # kept for UI compatibility; window is 90 days
+        "sold_90d": f["sold"],
+    } for f in fast]
 
-            slow_moving = [{
-                "item": s["item_name"],
-                "days_in_stock": (datetime.now() - s.get("createdAt", datetime.now())).days,
-                "stock": s["quantity"]
-            } for s in slow]
+    slow = db.inventories.find(
+        {"is_active": True, "is_sold": False},
+        {"item_name": 1, "item_code": 1, "quantity": 1, "createdAt": 1},
+    ).sort("createdAt", 1).limit(5)
+    today = now()
+    slow_moving = [{
+        "item": f"{s['item_name']} ({s.get('item_code', '')})",
+        "days_in_stock": max(0, (today - s["createdAt"]).days) if s.get("createdAt") else 0,
+        "stock": s.get("quantity", 1),
+    } for s in slow]
+    slow_moving = [s for s in slow_moving if s["days_in_stock"] >= 30]
 
-            return {
-                "slow_moving": slow_moving if slow_moving else demo_slow_moving(),
-                "fast_moving": demo_fast_moving()
-            }
-        except Exception as e:
-            print(f"Inventory insights error: {e}")
-
-    return {
-        "slow_moving": demo_slow_moving(),
-        "fast_moving": demo_fast_moving()
-    }
+    return {"fast_moving": fast_moving, "slow_moving": slow_moving}
 
 
 @app.get("/api/ai/revenue-forecast")
-async def revenue_forecast():
+def revenue_forecast(_user=Depends(require_user)):
+    monthly = monthly_revenue(12)
+    completed = monthly[:-1]  # current month is still in progress
+    active = [m for m in completed if m["revenue"] > 0]
+
+    forecast = None
+    method = "insufficient_data"
+    if len(active) >= 3:
+        # Linear trend over the months that had sales, scaled by the seasonal profile
+        first = next(i for i, m in enumerate(completed) if m["revenue"] > 0)
+        series = completed[first:]
+        x = np.arange(len(series))
+        y = np.array([m["revenue"] for m in series], dtype=float)
+        slope, intercept = np.polyfit(x, y, 1)
+        trend = max(0.0, slope * len(series) + intercept)
+        next_month = (now().month % 12) + 1
+        this_month = now().month
+        seasonal = (sum(SEASON_PROFILE[next_month]) / max(1, sum(SEASON_PROFILE[this_month])))
+        forecast = round(trend * seasonal, 2)
+        method = "linear_trend_seasonal"
+    elif active:
+        forecast = round(sum(m["revenue"] for m in active) / len(active), 2)
+        method = "average"
+
+    growth = 0.0
+    if len(completed) >= 2 and completed[-2]["revenue"] > 0:
+        growth = round((completed[-1]["revenue"] - completed[-2]["revenue"]) / completed[-2]["revenue"] * 100, 1)
+
     return {
-        "forecast": [
-            {"month": "Apr 2026", "predicted": 4500000, "confidence": 0.85},
-            {"month": "May 2026", "predicted": 4200000, "confidence": 0.80},
-            {"month": "Jun 2026", "predicted": 3800000, "confidence": 0.75},
-        ],
-        "growth_rate": 12.5,
-        "confidence_overall": 0.82
+        "next_month": forecast or 0,
+        "method": method,
+        "growth_pct": growth,
+        "current_month_to_date": monthly[-1]["revenue"],
+        "total_customers": db.customers.count_documents({"is_active": True}),
     }
 
 
 @app.get("/api/ai/customer-insights")
-async def customer_insights():
-    database = get_db()
-    total = 0
-    if database:
-        try:
-            total = database.customers.count_documents({"is_active": True})
-        except:
-            pass
+def customer_insights(_user=Depends(require_user)):
+    start_of_month = now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    total = db.customers.count_documents({"is_active": True})
+    new_this_month = db.customers.count_documents({"is_active": True, "createdAt": {"$gte": start_of_month}})
+
+    per_customer = list(db.invoices.aggregate([
+        {"$match": {"billing_type": "sale", "customer_id": {"$ne": None}}},
+        {"$group": {"_id": "$customer_id", "visits": {"$sum": 1}, "spent": {"$sum": "$grand_total"}}},
+    ]))
+    buyers = len(per_customer)
+    repeat = sum(1 for c in per_customer if c["visits"] >= 2)
+    sales = db.invoices.aggregate([
+        {"$match": {"billing_type": "sale"}},
+        {"$group": {"_id": None, "avg": {"$avg": "$grand_total"}}},
+    ])
+    avg = next(sales, {}).get("avg") or 0
+
+    top = db.customers.find({"is_active": True, "total_purchases": {"$gt": 0}}, {"full_name": 1, "total_purchases": 1}) \
+        .sort("total_purchases", -1).limit(5)
 
     return {
-        "total_customers": total or 3421,
-        "new_this_month": random.randint(15, 45),
-        "retention_rate": 78.5,
-        "avg_purchase_value": 95000,
-        "top_customers": [
-            {"name": "Ramesh Patel", "total": 542000},
-            {"name": "Sunita Shah", "total": 328000},
-            {"name": "Dharmesh Joshi", "total": 95000},
-        ]
+        "total_customers": total,
+        "new_this_month": new_this_month,
+        "retention_rate": round(repeat / buyers * 100, 1) if buyers else 0,
+        "avg_purchase_value": round(avg, 2),
+        "top_customers": [{"name": c["full_name"], "total": c["total_purchases"]} for c in top],
     }
 
 
 @app.get("/api/ai/seasonal-demand")
-async def seasonal_demand():
-    """Predict demand based on Indian wedding and festival seasons."""
+def seasonal_demand(_user=Depends(require_user)):
+    current = now().month
+    events = upcoming_events(4)
     return {
         "seasons": [
-            {"month": "Jan", "bridal": 85, "festive": 30, "everyday": 60},
-            {"month": "Feb", "bridal": 70, "festive": 65, "everyday": 55},
-            {"month": "Mar", "bridal": 50, "festive": 20, "everyday": 50},
-            {"month": "Apr", "bridal": 95, "festive": 90, "everyday": 45},
-            {"month": "May", "bridal": 90, "festive": 40, "everyday": 55},
-            {"month": "Jun", "bridal": 40, "festive": 15, "everyday": 50},
-            {"month": "Jul", "bridal": 30, "festive": 10, "everyday": 45},
-            {"month": "Aug", "bridal": 50, "festive": 55, "everyday": 50},
-            {"month": "Sep", "bridal": 45, "festive": 70, "everyday": 50},
-            {"month": "Oct", "bridal": 85, "festive": 95, "everyday": 70},
-            {"month": "Nov", "bridal": 95, "festive": 85, "everyday": 75},
-            {"month": "Dec", "bridal": 90, "festive": 60, "everyday": 65},
+            {"month": MONTHS[m - 1], "bridal": b, "festive": f, "everyday": e}
+            for m, (b, f, e) in SEASON_PROFILE.items()
         ],
-        "upcoming_events": [
-            {
-                "event": "Akshaya Tritiya",
-                "date": "Apr 21, 2026",
-                "impact": "very_high",
-                "suggestion": "Stock up on 22K Gold chains, Mangalsutras, and Gold coins. Historically 3x spike in gold sales."
-            },
-            {
-                "event": "Wedding Season Peak",
-                "date": "Nov-Feb 2026",
-                "impact": "very_high",
-                "suggestion": "Bridal necklace sets, heavy bangles, and temple jewellery see 2.5x demand."
-            },
-            {
-                "event": "Dhanteras / Diwali",
-                "date": "Oct 20-22, 2026",
-                "impact": "high",
-                "suggestion": "Gold coins, lightweight chains, and silver items popular as gifts."
-            },
-            {
-                "event": "Navratri",
-                "date": "Oct 7-15, 2026",
-                "impact": "medium",
-                "suggestion": "Oxidized and silver jewellery popular. Traditional choti items in demand."
-            }
-        ]
+        "current_month": MONTHS[current - 1],
+        "current_outlook": {
+            "bridal": SEASON_PROFILE[current][0], "festive": SEASON_PROFILE[current][1], "everyday": SEASON_PROFILE[current][2],
+        },
+        "upcoming_events": [{k: e[k] for k in ("event", "date", "impact", "suggestion")} for e in events],
     }
 
 
 @app.get("/api/ai/recommendations")
-async def recommendations():
-    """AI product stocking recommendations based on seasonal trends and inventory."""
-    return {
-        "recommendations": [
-            {
-                "category": "Bridal Necklace Sets",
+def recommendations(_user=Depends(require_user)):
+    """Stocking advice combining upcoming demand events with the store's actual stock and sales."""
+    today = now()
+    since = today - timedelta(days=90)
+
+    stock = {}
+    for row in db.inventories.aggregate([
+        {"$match": {"is_active": True, "is_sold": False}},
+        {"$group": {"_id": {"category": "$category", "sub": "$sub_category"}, "qty": {"$sum": "$quantity"},
+                    "oldest": {"$min": "$createdAt"}}},
+    ]):
+        stock[(row["_id"].get("category"), row["_id"].get("sub") or "other")] = row
+
+    sold = {}
+    for row in db.inventories.aggregate([
+        {"$match": {"is_sold": True, "sold_date": {"$gte": since}}},
+        {"$group": {"_id": {"category": "$category", "sub": "$sub_category"}, "sold": {"$sum": 1}}},
+    ]):
+        sold[(row["_id"].get("category"), row["_id"].get("sub") or "other")] = row["sold"]
+
+    recos = []
+    seen = set()
+
+    # 1. Repeat sellers running low (pieces are often one-offs, so need at least 2 sales)
+    for key, n in sorted(sold.items(), key=lambda kv: -kv[1]):
+        if n < 2:
+            continue
+        qty = stock.get(key, {}).get("qty", 0)
+        monthly_rate = n / 3
+        if qty < monthly_rate * 1.5:
+            seen.add(key)
+            recos.append({
+                "category": product_name(*key),
                 "action": "INCREASE STOCK",
-                "urgency": "high",
-                "reason": "Wedding season starting in Nov. Historical data shows 2.8x demand spike. Ensure 15+ sets in inventory.",
-                "predicted_demand": "+180%"
-            },
-            {
-                "category": "22K Gold Chains",
-                "action": "INCREASE STOCK",
-                "urgency": "high",
-                "reason": "Akshaya Tritiya in April shows 3x spike in lightweight gold purchases.",
-                "predicted_demand": "+200%"
-            },
-            {
-                "category": "Silver Anklets",
+                "urgency": "high" if qty == 0 and n >= 3 else "medium",
+                "reason": f"Sold {n} in the last 90 days (about {monthly_rate:.1f} a month) but only {qty} left in stock.",
+                "predicted_demand": f"{n} sold / 90d",
+            })
+
+    # 2. Upcoming festival / wedding demand
+    for ev in upcoming_events(3):
+        uplift = {"very_high": "+150%", "high": "+80%", "medium": "+40%"}.get(ev["impact"], "+20%")
+        in_stock = sum(v["qty"] for k, v in stock.items() if any(f in (k[1] or "") or f == k[0] for f in ev["focus"]))
+        recos.append({
+            "category": ev["event"],
+            "action": "INCREASE STOCK" if ev["impact"] in ("very_high", "high") else "MAINTAIN",
+            "urgency": "high" if ev["months_away"] <= 1 and ev["impact"] == "very_high" else "medium",
+            "reason": f"{ev['suggestion']} Expected {ev['date']}. You currently hold {in_stock} matching pieces.",
+            "predicted_demand": uplift,
+        })
+
+    # 3. Ageing stock that isn't selling
+    for key, row in stock.items():
+        if key in seen or key in sold or not row.get("oldest"):
+            continue
+        age = (today - row["oldest"]).days
+        if age >= 120:
+            recos.append({
+                "category": product_name(*key),
                 "action": "REDUCE ORDERS",
-                "urgency": "medium",
-                "reason": "15 items sitting for 120+ days. Consider discounting or melting.",
-                "predicted_demand": "-40%"
-            },
-            {
-                "category": "Diamond Tops",
-                "action": "MAINTAIN",
-                "urgency": "low",
-                "reason": "Consistent demand year-round. Current inventory optimal.",
-                "predicted_demand": "+10%"
-            },
-            {
-                "category": "Temple Jewellery",
-                "action": "INCREASE STOCK",
-                "urgency": "medium",
-                "reason": "Navratri season approaching. Popular during Oct festival period.",
-                "predicted_demand": "+120%"
-            }
-        ]
-    }
+                "urgency": "medium" if age >= 180 else "low",
+                "reason": f"{row['qty']} piece(s) unsold for up to {age} days with no sales in 90 days. Consider a display refresh, offer, or remaking.",
+                "predicted_demand": "-",
+            })
 
-
-@app.get("/api/ai/health")
-async def health():
-    return {"status": "OK", "service": "InVenTO AI Service v2.0", "database": "MongoDB"}
-
-
-# Demo data helpers
-def demo_monthly_sales():
-    return [
-        {"month": "Oct", "revenue": 3200000, "transactions": 48},
-        {"month": "Nov", "revenue": 4800000, "transactions": 72},
-        {"month": "Dec", "revenue": 5600000, "transactions": 85},
-        {"month": "Jan", "revenue": 4200000, "transactions": 64},
-        {"month": "Feb", "revenue": 3900000, "transactions": 58},
-        {"month": "Mar", "revenue": 4100000, "transactions": 62},
-    ]
-
-def demo_categories():
-    return [
-        {"name": "Gold Necklaces", "value": 35},
-        {"name": "Gold Bangles", "value": 22},
-        {"name": "Diamond Rings", "value": 18},
-        {"name": "Silver Items", "value": 15},
-        {"name": "Others", "value": 10},
-    ]
-
-def demo_slow_moving():
-    return [
-        {"item": "Silver Anklets", "days_in_stock": 120, "stock": 15},
-        {"item": "Gold Nose Pin", "days_in_stock": 95, "stock": 8},
-        {"item": "Platinum Bracelet", "days_in_stock": 88, "stock": 3},
-    ]
-
-def demo_fast_moving():
-    return [
-        {"item": "Gold Mangalsutra", "avg_days_sold": 5, "sold_last_month": 12},
-        {"item": "Diamond Tops", "avg_days_sold": 7, "sold_last_month": 9},
-        {"item": "22K Gold Chain", "avg_days_sold": 8, "sold_last_month": 8},
-    ]
+    order = {"high": 0, "medium": 1, "low": 2}
+    recos.sort(key=lambda r: order.get(r["urgency"], 3))
+    return {"recommendations": recos[:10]}

@@ -28,6 +28,7 @@ export interface IInventory extends Document {
   supplier_invoice: string;
   image_url: string;
   is_sold: boolean;
+  on_approval: boolean;
   is_active: boolean;
   added_by: mongoose.Types.ObjectId;
   sold_date?: Date;      // Made optional
@@ -64,6 +65,7 @@ const InventorySchema = new Schema<IInventory>({
   supplier_invoice: { type: String, default: '' },
   image_url: { type: String, default: '' },
   is_sold: { type: Boolean, default: false },
+  on_approval: { type: Boolean, default: false },
   is_active: { type: Boolean, default: true },
   added_by: { type: Schema.Types.ObjectId, ref: 'User' },
   sold_date: { type: Date },

@@ -16,31 +16,38 @@ const api = axios.create({
   },
 });
 
-console.log("🚀 API Base URL:", API_BASE);
+const ai = axios.create({ baseURL: AI_BASE });
 
-// Attach token to every request
-api.interceptors.request.use((config) => {
+// Attach token to every request (main API and AI service share the same login)
+const attachToken = (config: any) => {
   const token = localStorage.getItem('invento_token');
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
-});
+};
+api.interceptors.request.use(attachToken);
+ai.interceptors.request.use(attachToken);
 
-// Handle 401
-api.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      localStorage.removeItem('invento_token');
-      localStorage.removeItem('invento_user');
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
-      }
+// Expired/invalid session → back to login
+const handleUnauthorized = (error: any) => {
+  if (error.response?.status === 401 && localStorage.getItem('invento_token')) {
+    localStorage.removeItem('invento_token');
+    localStorage.removeItem('invento_user');
+    if (window.location.pathname !== '/login') {
+      window.location.href = '/login';
     }
-    return Promise.reject(error);
   }
-);
+  return Promise.reject(error);
+};
+api.interceptors.response.use((response) => response, handleUnauthorized);
+ai.interceptors.response.use((response) => response, handleUnauthorized);
+
+/** Human-readable message from an API error. */
+export const apiError = (err: any, fallback = 'Something went wrong. Please try again.'): string => {
+  if (!err?.response) return 'Cannot reach the server. Check that InVenTO is running.';
+  return err.response.data?.error || err.response.data?.detail || fallback;
+};
 
 /** * API Objects 
  */
@@ -49,6 +56,15 @@ export const authAPI = {
   login: (email: string, password: string) => api.post('/auth/login', { email, password }),
   getMe: () => api.get('/auth/me'),
   register: (data: any) => api.post('/auth/register', data),
+  changePassword: (current_password: string, new_password: string) => api.put('/auth/password', { current_password, new_password }),
+};
+
+export const settingsAPI = {
+  getPublic: () => api.get('/settings/public'),
+  get: () => api.get('/settings'),
+  setup: (data: any) => api.post('/settings/setup', data),
+  update: (data: any) => api.put('/settings', data),
+  updateRates: (rates: any) => api.put('/settings/rates', rates),
 };
 
 export const inventoryAPI = {
@@ -95,6 +111,8 @@ export const tagAPI = {
   list: (params?: any) => api.get('/tags', { params }),
   generate: (inventory_ids: string[]) => api.post('/tags/generate', { inventory_ids }),
   markPrinted: (id: string) => api.put(`/tags/${id}/print`),
+  markManyPrinted: (ids: string[]) => api.put('/tags/print', { ids }),
+  delete: (id: string) => api.delete(`/tags/${id}`),
 };
 
 export const dashboardAPI = {
@@ -119,14 +137,13 @@ export const messagingAPI = {
   create: (data: any) => api.post('/messaging', data),
 };
 
-// Fixed AI API to use the logic-processed AI_BASE
 export const aiAPI = {
-  salesTrends: () => axios.get(`${AI_BASE}/ai/sales-trends`),
-  inventoryInsights: () => axios.get(`${AI_BASE}/ai/inventory-insights`),
-  revenueForecast: () => axios.get(`${AI_BASE}/ai/revenue-forecast`),
-  customerInsights: () => axios.get(`${AI_BASE}/ai/customer-insights`),
-  seasonalDemand: () => axios.get(`${AI_BASE}/ai/seasonal-demand`),
-  recommendations: () => axios.get(`${AI_BASE}/ai/recommendations`),
+  salesTrends: () => ai.get('/ai/sales-trends'),
+  inventoryInsights: () => ai.get('/ai/inventory-insights'),
+  revenueForecast: () => ai.get('/ai/revenue-forecast'),
+  customerInsights: () => ai.get('/ai/customer-insights'),
+  seasonalDemand: () => ai.get('/ai/seasonal-demand'),
+  recommendations: () => ai.get('/ai/recommendations'),
 };
 
 export default api;

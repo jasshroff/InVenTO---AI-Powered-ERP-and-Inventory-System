@@ -18,6 +18,7 @@ export interface IMessage extends Document {
   delivered_count: number;
   failed_count: number;
   segment: string;
+  simulated: boolean;
   status: 'draft' | 'sending' | 'completed' | 'failed';
   scheduled_at: Date;
   created_by: mongoose.Types.ObjectId;
@@ -44,6 +45,7 @@ const MessageSchema = new Schema<IMessage>({
   delivered_count: { type: Number, default: 0 },
   failed_count: { type: Number, default: 0 },
   segment: { type: String, default: 'all' },
+  simulated: { type: Boolean, default: false },
   status: { type: String, enum: ['draft', 'sending', 'completed', 'failed'], default: 'draft' },
   scheduled_at: { type: Date },
   created_by: { type: Schema.Types.ObjectId, ref: 'User' },

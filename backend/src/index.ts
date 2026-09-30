@@ -21,6 +21,8 @@ import tagRoutes from './routes/tags';
 import dashboardRoutes from './routes/dashboard';
 import accountingRoutes from './routes/accounting';
 import messagingRoutes from './routes/messaging';
+import settingsRoutes from './routes/settings';
+import mongoose from 'mongoose';
 
 const app = express();
 const server = http.createServer(app);
@@ -30,7 +32,6 @@ const envOrigins = process.env.CORS_ORIGIN ? process.env.CORS_ORIGIN.split(',') 
 const allowedOrigins = [
   'http://localhost:5173',
   'http://127.0.0.1:5173',
-  'http://192.168.1.102:5173', // Added your local IP explicitly
   ...envOrigins
 ];
 
@@ -78,13 +79,19 @@ app.use('/api/tags', tagRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/accounting', accountingRoutes);
 app.use('/api/messaging', messagingRoutes);
+app.use('/api/settings', settingsRoutes);
 
 app.get('/api/health', (_req, res) => {
-  res.json({ 
-    status: 'OK', 
-    database: 'Connected', 
-    timestamp: new Date().toISOString()
+  const connected = mongoose.connection.readyState === 1;
+  res.status(connected ? 200 : 503).json({
+    status: connected ? 'OK' : 'DEGRADED',
+    database: connected ? 'Connected' : 'Disconnected',
+    timestamp: new Date().toISOString(),
   });
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Endpoint not found.' });
 });
 
 app.use(errorHandler);
@@ -104,14 +111,7 @@ const startServer = async () => {
     
     // Use server.listen (NOT app.listen) and bind to 0.0.0.0
     server.listen(PORT, '0.0.0.0', () => {
-      console.log(`
-      ╔══════════════════════════════════════════════════╗
-      ║            InVenTO API Server v2.0               ║
-      ╠══════════════════════════════════════════════════╣
-      ║   Port:       ${PORT}                                ║
-      ║   Network:    Accessible at http://192.168.1.102:${PORT} ║
-      ╚══════════════════════════════════════════════════╝
-      `);
+      console.log(`InVenTO API server listening on port ${PORT}`);
     });
   } catch (err: any) {
     if (err.code === 'EADDRINUSE') {

@@ -9,6 +9,7 @@ import customerReducer from './slices/customerSlice';
 import billingReducer from './slices/billingSlice';
 import staffReducer from './slices/staffSlice';
 import dashboardReducer from './slices/dashboardSlice';
+import settingsReducer from './slices/settingsSlice';
 
 export const store = configureStore({
   reducer: {
@@ -18,6 +19,7 @@ export const store = configureStore({
     billing: billingReducer,
     staff: staffReducer,
     dashboard: dashboardReducer,
+    settings: settingsReducer,
   },
   // Middleware config to prevent errors with non-serializable data (like Dates or large arrays)
   middleware: (getDefaultMiddleware) =>

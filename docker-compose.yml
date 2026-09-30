@@ -33,6 +33,12 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173}
+      TZ: ${TZ:-Asia/Kolkata}
+      # Optional: real SMS / WhatsApp delivery for campaigns (otherwise simulated)
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_SMS_FROM: ${TWILIO_SMS_FROM:-}
+      TWILIO_WHATSAPP_FROM: ${TWILIO_WHATSAPP_FROM:-}
     depends_on:
       mongodb:
         condition: service_healthy
@@ -45,6 +51,8 @@ services:
       - "8000:8000"   # frontend calls <host>:8000/api
     environment:
       MONGO_URI: mongodb://mongodb:27017/invento
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      TZ: ${TZ:-Asia/Kolkata}
     depends_on:
       mongodb:
         condition: service_healthy

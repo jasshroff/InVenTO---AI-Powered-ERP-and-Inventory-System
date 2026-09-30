@@ -2,8 +2,10 @@ import mongoose, { Schema, Document } from 'mongoose';
 
 export interface IInvoiceItem {
   inventory_id: mongoose.Types.ObjectId;
+  item_code: string;
   item_name: string;
   category: string;
+  sub_category: string;
   huid: string;
   purity: string;
   gross_weight: number;
@@ -41,6 +43,9 @@ export interface IInvoice extends Document {
   cgst_amount: number;
   sgst_rate: number;
   sgst_amount: number;
+  igst_rate: number;
+  igst_amount: number;
+  place_of_supply: string;
   total_tax: number;
   round_off: number;
   grand_total: number;
@@ -57,8 +62,10 @@ export interface IInvoice extends Document {
 
 const InvoiceItemSchema = new Schema<IInvoiceItem>({
   inventory_id: { type: Schema.Types.ObjectId, ref: 'Inventory' },
+  item_code: String,
   item_name: String,
   category: String,
+  sub_category: String,
   huid: String,
   purity: String,
   gross_weight: Number,
@@ -96,6 +103,9 @@ const InvoiceSchema = new Schema<IInvoice>({
   cgst_amount: { type: Number, default: 0 },
   sgst_rate: { type: Number, default: 1.5 },
   sgst_amount: { type: Number, default: 0 },
+  igst_rate: { type: Number, default: 0 },
+  igst_amount: { type: Number, default: 0 },
+  place_of_supply: { type: String, default: '' },
   total_tax: { type: Number, default: 0 },
   round_off: { type: Number, default: 0 },
   grand_total: { type: Number, default: 0 },
@@ -111,6 +121,7 @@ const InvoiceSchema = new Schema<IInvoice>({
 }, { timestamps: true });
 
 InvoiceSchema.index({ customer_id: 1 });
+InvoiceSchema.index({ createdAt: -1 });
 InvoiceSchema.index({ billing_type: 1 });
 InvoiceSchema.index({ invoice_date: -1 });
 InvoiceSchema.index({ payment_status: 1 });

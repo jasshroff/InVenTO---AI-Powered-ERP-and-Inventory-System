@@ -5,6 +5,10 @@ import path from 'path';
 // This points to the .env in your backend root
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+// Expose `id` alongside `_id` in every API response (the frontend keys rows by `id`)
+mongoose.set('toJSON', { virtuals: true, versionKey: false });
+mongoose.set('toObject', { virtuals: true, versionKey: false });
+
 const connectDB = async () => {
   try {
     const uri = process.env.MONGO_URI;

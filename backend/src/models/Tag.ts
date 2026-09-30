@@ -11,6 +11,8 @@ export interface ITag extends Document {
   net_weight: number;
   huid: string;
   making_charge: number;
+  making_charge_type: string;
+  stone_value: number;
   barcode_data: string;
   printed: boolean;
 }
@@ -26,6 +28,8 @@ const TagSchema = new Schema<ITag>({
   net_weight: { type: Number, default: 0 },
   huid: { type: String, default: '' },
   making_charge: { type: Number, default: 0 },
+  making_charge_type: { type: String, default: 'per_gram' },
+  stone_value: { type: Number, default: 0 },
   barcode_data: { type: String, default: '' },
   printed: { type: Boolean, default: false },
 }, { timestamps: true });
