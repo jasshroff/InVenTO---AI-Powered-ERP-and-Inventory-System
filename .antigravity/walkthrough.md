@@ -1,6 +1,6 @@
 # InVenTO — Complete Project Walkthrough
 
-> **AI-Powered ERP & Inventory System** for *Shree Gopaldas Vallabhdas Jewellers*
+> **AI-Powered ERP & Inventory System** for *Jewellery Stores & Multi-Metal Retailers*
 
 ---
 
@@ -9,25 +9,30 @@
 ```mermaid
 graph TB
     subgraph Client["Frontend · React 19 + Vite 8"]
-        UI[Pages & Components]
+        UI[Pages & Modals]
+        StoreWiz[Setup Wizard & Settings]
+        VoiceUI[Voice Assistant]
+        Scanner[Camera & Barcode Scanner]
         Redux[Redux Toolkit Store]
         API[Axios API Layer]
-        Socket[Socket.IO Client]
+        Socket[Socket.IO Client & Live Sync]
     end
 
     subgraph Backend["Backend · Node/Express + TypeScript"]
         Routes[REST API Routes]
-        Middleware[Auth & Error Middleware]
-        Models[Mongoose Models]
+        Assistant[NLU Assistant & Tool Registry]
+        Services[Ledger, Schemes, Realtime Services]
+        Middleware[Auth, Role & Error Middleware]
+        Models[Mongoose Models & Atomic Counters]
         SocketSrv[Socket.IO Server]
     end
 
     subgraph AI["AI Service · Python FastAPI"]
-        Trends[Sales Trends]
-        Insights[Inventory Insights]
+        Intent[Intent Classifier & Dataset]
+        Trends[Sales Trends & Insights]
         Forecast[Revenue Forecast]
-        Seasonal[Seasonal Demand]
-        Recs[Recommendations]
+        Seasonal[Seasonal Demand & Indian Festivals]
+        Recs[Smart Recommendations]
     end
 
     subgraph Data["Data Layer"]
@@ -35,19 +40,23 @@ graph TB
     end
 
     UI --> Redux --> API
-    API -->|REST :5000| Routes
+    Scanner --> UI
+    VoiceUI --> Assistant
+    API -->|REST :5001| Routes
     Socket <-->|WebSocket| SocketSrv
-    Routes --> Models --> Mongo
-    AI --> Mongo
+    Routes --> Services --> Models --> Mongo
+    Assistant -->|REST :8000| Intent
     API -->|REST :8000| AI
+    AI --> Mongo
 ```
 
-| Service | Port | Tech Stack |
-|---------|------|-----------|
-| **Frontend** | `5173` | React 19, Vite 8, TypeScript, Redux Toolkit, Recharts, Lucide React, Socket.IO Client |
-| **Backend** | `5000` | Express 4, TypeScript, Mongoose 8, JWT, bcrypt, Socket.IO, bwip-js (barcodes), Twilio, XLSX |
-| **AI Service** | `8000` | FastAPI, PyMongo, scikit-learn, NumPy |
-| **Database** | `27017` | MongoDB 7.0 (Docker) |
+| Service | Port / Protocol | Tech Stack |
+|---------|-----------------|-----------|
+| **Frontend** | `5173` (HTTP)<br>`5443` (HTTPS) | React 19, Vite 8, TypeScript, Redux Toolkit, Recharts, Lucide React, Socket.IO Client, HTML5 Camera Scanner |
+| **Backend** | `5001` | Express 4, TypeScript, Mongoose 8, JWT, bcryptjs, Socket.IO, bwip-js (barcodes), Twilio, XLSX |
+| **AI Service** | `8000` | FastAPI, PyMongo, scikit-learn, NumPy, Intent Classification pipeline |
+| **Database** | `27017` | MongoDB 7.0 (Docker / Local) |
+| **HTTPS Bridge** | `5443` | Nginx + Local CA (`scripts/setup-https.sh`) for mobile camera scanning |
 
 ---
 
@@ -55,352 +64,266 @@ graph TB
 
 ```
 InVenTO---AI-Powered-ERP-and-Inventory-System/
-├── .antigravity/rules.md          # Antigravity agent rules
-├── .env                           # Root environment variables
+├── .antigravity/
+│   ├── rules.md                   # Antigravity agent rules
+│   └── walkthrough.md             # This comprehensive architecture walkthrough
+├── .env.example                   # Environment variable template
 ├── AGENTS.md                      # Multi-agent collaboration framework
-├── GEMINI.md                      # Gemini-specific agent config
-├── skills.md                      # Agent skill definitions
+├── GEMINI.md                      # Gemini-specific agent instructions
 ├── docker-compose.yml             # Full-stack Docker orchestration
-├── README.md                      # Project description (minimal)
+├── scripts/
+│   └── setup-https.sh             # Generates local SSL certs for phone/tablet camera scanning
+├── bridge/                        # Kubernetes & Kustomize manifests
 │
-├── frontend/                      # React SPA
+├── frontend/                      # React 19 SPA
 │   ├── Dockerfile
-│   ├── package.json               # React 19, Vite 8, Redux Toolkit, Recharts
+│   ├── nginx.conf                 # Nginx production reverse proxy
+│   ├── invento-locations.conf     # API reverse proxy routes
+│   ├── tls/10-invento-tls.sh      # Container HTTPS certificate initializer
+│   ├── package.json
 │   ├── vite.config.ts
-│   ├── index.html
-│   ├── tsconfig*.json
 │   └── src/
-│       ├── main.tsx                # ReactDOM entry
-│       ├── App.tsx                 # Router + Auth guards + Layout
-│       ├── App.css                 # App-level styles
-│       ├── index.css               # 40KB design system (dark theme, gold accents)
-│       ├── components/Layout/
-│       │   ├── Sidebar.tsx         # Collapsible sidebar with sections
-│       │   └── Topbar.tsx          # Top navigation bar
+│       ├── main.tsx               # Application entry point
+│       ├── App.tsx                # Dynamic routing, setup guards, layout wrapper
+│       ├── index.css              # 40KB luxury dark-gold design system & tokens
+│       ├── components/
+│       │   ├── Layout/            # Topbar, Sidebar (role-aware, badge indicators)
+│       │   ├── settings/          # Modular settings tab editors
+│       │   ├── CameraScanner.tsx  # In-browser live camera barcode/HUID scanner
+│       │   ├── VoiceAssistant.tsx # Hands-free voice commands & ERP natural language queries
+│       │   ├── InvoiceDocument.tsx# Clean printable invoice layout
+│       │   ├── PaymentsEditor.tsx # Multi-mode split payment editor (Cash, Card, UPI, Udhaar)
+│       │   ├── UpiQr.tsx          # Dynamic payment UPI QR generator
+│       │   ├── TagCard.tsx        # Physical jewellery tag preview with barcode
+│       │   └── PageSize.tsx       # Thermal & A4/A5 print format controllers
+│       ├── hooks/
+│       │   ├── useBarcodeScanner.ts# Hardware USB/Bluetooth laser scanner listener
+│       │   ├── useSettings.ts     # Store branding & configuration loader
+│       │   └── useLive.ts         # Real-time WebSocket event broadcaster
 │       ├── pages/
-│       │   ├── Login.tsx           # Auth + demo fallback
-│       │   ├── Dashboard.tsx       # KPI cards + Recharts
-│       │   ├── Inventory.tsx       # CRUD with search/filter
-│       │   ├── Customers.tsx       # CRM + import/export
-│       │   ├── Billing.tsx         # Invoice creation + approval flow
-│       │   ├── Tags.tsx            # Barcode tag generation
-│       │   ├── Analytics.tsx       # AI-powered analytics dashboard
-│       │   ├── Accounting.tsx      # Daybook, cashbook, P&L
-│       │   ├── Messaging.tsx       # SMS/WhatsApp campaigns
-│       │   ├── Staff.tsx           # Staff management
-│       │   └── InvoicePrint.tsx    # Print-optimized invoice view
-│       ├── services/
-│       │   └── api.ts              # Axios client + all API modules
+│       │   ├── Login.tsx          # Authentication with role redirect & demo bypass
+│       │   ├── SetupWizard.tsx    # First-run onboarding wizard
+│       │   ├── Dashboard.tsx      # Real-time KPIs, gold rates, quick actions, charts
+│       │   ├── Inventory.tsx      # Stock management with HUID, purity, stone weights
+│       │   ├── Billing.tsx        # POS counter billing (Gold, Silver, Mixed, Approval)
+│       │   ├── Orders.tsx         # Custom customer jewellery orders & karigar tracking
+│       │   ├── Purchases.tsx      # Supplier invoices & raw metal purchases
+│       │   ├── Schemes.tsx        # Gold chit fund / savings installment plans
+│       │   ├── StockAudit.tsx     # Physical scan reconciliation & discrepancy audits
+│       │   ├── Customers.tsx      # CRM, loyalty points, purchase history, Excel I/O
+│       │   ├── Tags.tsx           # Batch barcode label printing
+│       │   ├── Accounting.tsx     # Double-entry daybook, cashbook, P&L
+│       │   ├── Reports.tsx        # GSTR-1, stock valuation, salesperson analytics
+│       │   ├── Analytics.tsx      # AI predictive trends, seasonal demand forecasts
+│       │   ├── Messaging.tsx      # SMS / WhatsApp marketing campaigns
+│       │   ├── Staff.tsx          # Employee management & access control
+│       │   ├── Settings.tsx       # Store branding, rates, policies, print formats
+│       │   ├── InvoicePrint.tsx   # Print view for sales & approvals
+│       │   └── OrderPrint.tsx     # Customer order confirmation receipt
 │       └── store/
-│           ├── index.ts            # Redux store config
-│           └── slices/             # 6 Redux slices
-│               ├── authSlice.ts
-│               ├── inventorySlice.ts
-│               ├── customerSlice.ts
-│               ├── billingSlice.ts
-│               ├── staffSlice.ts
-│               └── dashboardSlice.ts
+│           ├── index.ts           # Redux Toolkit store
+│           └── slices/            # Slices (auth, inventory, billing, settings, live, etc.)
 │
-├── backend/                        # Express API
+├── backend/                       # Express + TypeScript API
 │   ├── Dockerfile
 │   ├── package.json
-│   ├── tsconfig.json
 │   ├── scripts/
-│   │   ├── seedAdmin.ts            # Seed admin user
-│   │   ├── seedAdmin.js            # JS version
-│   │   └── clearDB.js              # Database reset utility
+│   │   ├── freshStart.js          # Nuclear database wipe & admin re-seeder
+│   │   └── seedAdmin.ts           # Admin user seeder
 │   └── src/
-│       ├── index.ts                # Server entry + Socket.IO setup
-│       ├── config/db.ts            # Mongoose connection
-│       ├── middleware/
-│       │   ├── auth.ts             # JWT authenticate + role authorize
-│       │   └── errorHandler.ts     # Global error handler
+│       ├── index.ts               # Server entry point + Socket.IO server
+│       ├── assistant/
+│       │   ├── nlu.ts             # Natural language parser & intent dispatcher
+│       │   └── tools.ts           # Tool registry (query stock, create invoice, get rates)
+│       ├── services/
+│       │   ├── ledger.ts          # Double-entry general ledger posting
+│       │   └── schemes.ts         # Chit fund savings plan logic
 │       ├── models/
-│       │   ├── User.ts             # Staff/users (admin, manager, salesperson)
-│       │   ├── Inventory.ts        # Jewellery items (gold, silver, diamond, platinum)
-│       │   ├── Customer.ts         # Customer CRM
-│       │   ├── Invoice.ts          # Sales + Approval invoices
-│       │   ├── Account.ts          # Double-entry accounting
-│       │   ├── Tag.ts              # Barcode tags
-│       │   ├── Activity.ts         # Audit log
-│       │   └── Message.ts          # SMS/WhatsApp campaigns
-│       └── routes/
-│           ├── auth.ts             # Login, register, me
-│           ├── inventory.ts        # CRUD + barcode gen + stock alerts
-│           ├── customers.ts        # CRUD + import/export Excel
-│           ├── billing.ts          # Invoice CRUD + approval→sale conversion
-│           ├── tags.ts             # Tag generation + print tracking
-│           ├── dashboard.ts        # Aggregated stats + monthly sales
-│           ├── accounting.ts       # Daybook + cashbook + P&L
-│           ├── messaging.ts        # Campaign CRUD + Twilio integration
-│           └── staff.ts            # Staff CRUD + password reset
+│       │   ├── User.ts            # Staff accounts & token versioning
+│       │   ├── Settings.ts        # Store config, branding, policies & setup status
+│       │   ├── Counter.ts         # Atomic sequence generators for invoices & tags
+│       │   ├── Inventory.ts       # Stock items, weights, metal rates, HUID, pricing
+│       │   ├── Customer.ts        # CRM profiles, PAN, Aadhaar, loyalty
+│       │   ├── Invoice.ts         # Sale, Approval & Job-work invoices
+│       │   ├── Order.ts           # Custom customer jewellery orders
+│       │   ├── Purchase.ts        # Supplier purchases & raw metal additions
+│       │   ├── Scheme.ts          # Savings schemes & customer enrollments
+│       │   ├── StockAudit.ts      # Audit sessions & barcode scan discrepancies
+│       │   ├── Journal.ts         # Double-entry ledger entries
+│       │   ├── Tag.ts             # Printable barcode tags
+│       │   ├── Activity.ts        # Immutable audit trail
+│       │   └── Message.ts         # WhatsApp / SMS campaign logs
+│       ├── routes/
+│       │   ├── auth.ts, inventory.ts, billing.ts, orders.ts, purchases.ts,
+│       │   ├── schemes.ts, audits.ts, customers.ts, tags.ts, accounting.ts,
+│       │   ├── reports.ts, dashboard.ts, messaging.ts, staff.ts, settings.ts,
+│       │   └── assistant.ts       # Voice/text AI assistant endpoint
+│       └── utils/
+│           ├── pricing.ts         # Weight, purity, stone, making charge calculations
+│           ├── gst.ts             # Indian GST rate rules & tax splits
+│           ├── scan.ts            # Barcode parsing & normalization
+│           ├── realtime.ts        # WebSocket event dispatch helper
+│           └── storeConfig.ts     # Default store configurations & feature toggles
 │
-├── ai-service/                     # Python AI microservice
-│   ├── Dockerfile
-│   ├── requirements.txt            # FastAPI, PyMongo, scikit-learn
-│   └── main.py                     # 6 AI endpoints + demo fallbacks
-│
-└── database/
-    └── init.sql                    # Reference SQL schema (PostgreSQL DDL)
+└── ai-service/                    # Python FastAPI microservice
+    ├── Dockerfile
+    ├── requirements.txt
+    ├── main.py                    # Predictive AI analytics endpoints
+    └── intent/                    # NLU model & training pipeline
+        ├── dataset.py             # Intent training corpus for jewellery queries
+        ├── model.py               # Scikit-learn intent classification model
+        └── train.py               # Model training script
 ```
 
 ---
 
-## 3. Data Models (MongoDB / Mongoose)
+## 3. Core Modules & Functionality
 
-### 3.1 User
-| Field | Type | Notes |
-|-------|------|-------|
-| `employee_id` | String (unique) | e.g. `EMP001` |
-| `full_name` | String | |
-| `email` | String (unique) | |
-| `password_hash` | String | bcrypt hashed |
-| `role` | Enum | `admin` · `manager` · `salesperson` |
-| `firebase_uid` | String | Optional Firebase auth integration |
-| `is_active` | Boolean | Soft delete flag |
+### 3.1 Setup Wizard & Multi-Store Customization
+- **First-Run Guard**: If `settings.setup_completed` is false, the application automatically redirects authenticated admins to the onboarding wizard (`/setup`).
+- **Store Configuration (`/settings`)**:
+  - **Identity**: Business name, tagline, logo, BIS hallmark mark, owner info.
+  - **Taxation**: GSTIN, state code, jewellery GST (3%), repair GST (18%).
+  - **Metal Rates**: Live daily rate board (Gold 24K/22K/18K/14K, Silver, Platinum).
+  - **Counter Policies**: Max salesperson/manager discounts, Section 269ST cash limits (₹2 Lakh rule), credit sales toggle.
+  - **Numbering Prefixes**: Customizable prefixes for Invoices (`INV`), Approvals (`APR`), Silver Invoices, Tags (`TAG`), Item Codes (`IT`), and Customer Codes (`CUST`).
+  - **Banking & UPI**: Account number, IFSC, Branch, dynamic UPI QR generation.
 
-### 3.2 Inventory
-| Field | Type | Notes |
-|-------|------|-------|
-| `item_code` | String (unique) | Auto-generated code |
-| `barcode` | String | For tag/label printing |
-| `category` | Enum | `gold` · `silver` · `diamond` · `platinum` |
-| `sub_category` | String | ring, necklace, bangle, etc. |
-| `huid` | String | Hallmark Unique ID (BIS India) |
-| `purity` | String | 24K, 22K, 18K, 999, 925 |
-| `gross_weight` / `net_weight` | Number | grams |
-| `stone_weight` / `stone_value` | Number | |
-| `making_charge_type` | Enum | `per_gram` · `fixed` · `percentage` |
-| `making_charge` | Number | |
-| `metal_rate` | Number | Rate per gram at entry |
-| `cost_price` / `selling_price` | Number | |
-| `is_sold` | Boolean | Marked on invoice creation |
-| `sold_invoice` | ObjectId ref | Links to Invoice |
+### 3.2 Inventory & Barcode Tracking
+- **Multi-metal Support**: Gold, Silver, Diamond, Platinum, Gemstones.
+- **Detailed Weight Accounting**: Gross weight, stone deduction, net weight, hallmark unique ID (HUID).
+- **Flexible Making Charges**: Calculated per gram, fixed amount, or percentage.
+- **Barcode & Tag Printing**: Integrated Code128 generation via `bwip-js` with thermal label previews.
 
-### 3.3 Invoice
-| Field | Type | Notes |
-|-------|------|-------|
-| `invoice_number` | String | `SGVJ/DDMM/0001` (sale) or `APR/DDMM/0001` (approval) |
-| `billing_type` | Enum | `sale` · `approval` |
-| `items` | Embedded array | Snapshot of each item's details |
-| `gold_subtotal` / `silver_subtotal` | Number | Category-wise totals |
-| `cgst_rate` / `sgst_rate` | Number | Default 1.5% each (3% GST total) |
-| `payment_mode` | Enum | cash · card · upi · bank_transfer · cheque · mixed |
-| `payment_status` | Enum | paid · partial · unpaid · approval |
-| `approval_status` | Enum | pending · approved · returned · converted |
+### 3.3 POS Billing & Approvals
+- **Billing Types**: Gold, Silver, Mixed metals, or Try-at-Home **Approval Memo**.
+- **Split Payments**: Simultaneous payment via Cash, Card, UPI, Bank Transfer, Cheque, and Customer Udhaar (Credit).
+- **Approval Workflow**: Items sent on approval can be converted into a final tax invoice or returned to inventory with one click.
+- **Printing**: Clean printable tax invoices with GST breakups, terms & conditions, and UPI QR code.
 
-### 3.4 Customer
-Full CRM with `gst_number`, `pan_number`, `aadhar_number`, `date_of_birth`, `anniversary`, `loyalty_points`, `total_purchases`.
+### 3.4 Custom Orders & Karigar Workflow
+- **Order Lifecycle**: `draft` → `confirmed` → `in_production` → `ready` → `delivered`.
+- **Karigar Tracking**: Assignment of artisan/goldsmith, due dates, advance payments, and customer receipts.
 
-### 3.5 Account (Double-Entry)
-Tracks `debit`/`credit` with `type` (sale, purchase, expense, receipt, payment, adjustment) and references back to invoices.
+### 3.5 Physical Stock Audit & Camera Scanning
+- **Barcode & Camera Scanning**: Scan barcodes via hardware USB/Bluetooth scanners or mobile camera over HTTPS (`:5443`).
+- **Instant Reconciliation**: Highlights *Found*, *Missing*, and *Unexpected* items in real time with audio/haptic feedback.
 
-### 3.6 Tag
-Barcode tag metadata linked to inventory items, with `printed` status tracking.
+### 3.6 Gold Savings Schemes (Chit Funds)
+- **Flexible Plans**: 11+1 month plans, fixed monthly contribution, bonus maturity calculations.
+- **Installment Tracking**: Real-time customer payment ledger and redemption at billing.
 
-### 3.7 Message
-Campaign management with per-recipient delivery tracking (`pending` → `sent` → `delivered` / `failed`).
-
-### 3.8 Activity
-Audit log with `action`, `entity_type`, `entity_id`, `description`, and optional `metadata` (JSONB in SQL schema).
+### 3.7 AI Assistant & Predictive Intelligence
+- **Voice & Chat Assistant**: Natural language commands (e.g. *"Show today's gold sales"*, *"Check stock of 22k bangles"*, *"Current gold rate"*).
+- **Seasonal Forecasts**: Demand forecasting aligned with Indian buying patterns (Dhanteras, Diwali, Akshaya Tritiya, Wedding seasons).
+- **Inventory Insights**: Automated detection of fast-moving vs slow-moving aged stock.
 
 ---
 
-## 4. API Surface
+## 4. API Endpoints Reference
 
-### Backend REST API (`:5000`)
+### Backend REST API (`:5001`)
 
-| Route | Methods | Auth | Description |
-|-------|---------|------|-------------|
-| `/api/auth/login` | POST | — | JWT login |
-| `/api/auth/register` | POST | — | Create user (admin use) |
-| `/api/auth/me` | GET | ✅ | Current user info |
-| `/api/inventory` | GET, POST | ✅ (POST: admin/manager) | List/Create inventory |
-| `/api/inventory/:id` | GET, PUT, DELETE | ✅ (PUT/DEL: admin/manager) | Single item CRUD |
-| `/api/inventory/:id/barcode` | GET | ✅ | Code128 barcode PNG |
-| `/api/inventory/alerts/active` | GET | ✅ | Low/out-of-stock alerts |
-| `/api/customers` | GET, POST | ✅ | List/Create customers |
-| `/api/customers/:id` | GET, PUT, DELETE | ✅ | Single customer CRUD |
-| `/api/customers/export` | GET | ✅ | Excel export (blob) |
-| `/api/customers/import` | POST | ✅ | Excel import (multipart) |
-| `/api/billing` | GET, POST | ✅ | List/Create invoices |
-| `/api/billing/:id` | GET | ✅ | Single invoice |
-| `/api/billing/:id/convert` | PUT | ✅ | Approval → Sale |
-| `/api/billing/:id/return` | PUT | ✅ | Return approval items |
-| `/api/tags` | GET, POST | ✅ | List/Generate tags |
-| `/api/tags/:id/print` | PUT | ✅ | Mark tag as printed |
-| `/api/dashboard/stats` | GET | ✅ | Aggregated KPIs |
-| `/api/dashboard/monthly-sales` | GET | ✅ | Monthly revenue data |
-| `/api/accounting` | GET, POST, DELETE | ✅ | Accounting entries |
-| `/api/accounting/daybook` | GET | ✅ | Daily ledger |
-| `/api/accounting/cashbook` | GET | ✅ | Cash flow report |
-| `/api/accounting/pnl` | GET | ✅ | Profit & Loss |
-| `/api/messaging` | GET, POST | ✅ | Campaigns |
-| `/api/messaging/segments/list` | GET | ✅ | Customer segments |
-| `/api/messaging/templates/list` | GET | ✅ | Message templates |
-| `/api/staff` | GET | ✅ | List staff |
-| `/api/staff/:id` | GET, PUT, DELETE | ✅ | Staff CRUD |
-| `/api/staff/:id/password` | PUT | ✅ | Password reset |
-| `/api/health` | GET | — | Health check |
+| Module | Route | Methods | Auth / Role | Description |
+|--------|-------|---------|-------------|-------------|
+| **Auth** | `/api/auth/login` | POST | Public | Authenticates user; returns JWT |
+| | `/api/auth/me` | GET | Authenticated | Fetches current user profile |
+| **Settings** | `/api/settings/public` | GET | Public | Public store identity & rates |
+| | `/api/settings` | GET, PUT | Admin / Manager | Fetch or update store configuration |
+| | `/api/settings/setup` | POST | Admin | Completes first-run onboarding |
+| **Inventory** | `/api/inventory` | GET, POST | Authenticated | List items / Add new stock item |
+| | `/api/inventory/:id` | GET, PUT, DELETE | Admin / Manager | View, update, or remove inventory |
+| | `/api/inventory/:id/barcode`| GET | Authenticated | Generates Code128 barcode image |
+| | `/api/inventory/alerts/active`| GET | Authenticated | Low stock alerts |
+| **Billing** | `/api/billing` | GET, POST | Authenticated | Invoices list / Create tax invoice |
+| | `/api/billing/:id` | GET | Authenticated | Single invoice detail |
+| | `/api/billing/:id/convert` | PUT | Authenticated | Convert Approval memo to Sale |
+| | `/api/billing/:id/return` | PUT | Authenticated | Return items from Approval |
+| **Orders** | `/api/orders` | GET, POST | Authenticated | List / Create custom jewellery orders |
+| | `/api/orders/:id` | GET, PUT | Authenticated | Update order status / payments |
+| **Purchases**| `/api/purchases` | GET, POST | Admin / Manager | Supplier raw metal purchases |
+| **Schemes** | `/api/schemes` | GET, POST | Authenticated | Savings plans & customer enrollments |
+| | `/api/schemes/:id/pay` | POST | Authenticated | Record monthly installment |
+| **Audits** | `/api/audits` | GET, POST | Admin / Manager | Start or view stock audit sessions |
+| | `/api/audits/:id/scan` | POST | Authenticated | Record scanned barcode in audit |
+| **Assistant**| `/api/assistant/chat` | POST | Authenticated | Natural language voice/text query |
+| **Accounting**| `/api/accounting/daybook`| GET | Admin / Manager | Daily transaction register |
+| | `/api/accounting/cashbook`| GET | Admin / Manager | Cash flow receipts & payments |
+| | `/api/accounting/pnl` | GET | Admin | Profit & Loss statement |
+| **Customers** | `/api/customers` | GET, POST | Authenticated | Customer CRM CRUD |
+| | `/api/customers/export` | GET | Authenticated | Export customer list to Excel |
+| | `/api/customers/import` | POST | Admin / Manager | Import customer list from Excel |
+| **Tags** | `/api/tags` | GET, POST | Authenticated | Tag generation & print queue |
+| **Messaging** | `/api/messaging` | GET, POST | Admin / Manager | SMS / WhatsApp campaigns |
+| **Staff** | `/api/staff` | GET, POST, PUT | Admin | Manage employees & credentials |
 
-### AI Service REST API (`:8000`)
+### AI Microservice REST API (`:8000`)
 
 | Route | Method | Description |
 |-------|--------|-------------|
-| `/api/ai/sales-trends` | GET | Monthly sales + top categories (live or demo) |
-| `/api/ai/inventory-insights` | GET | Slow/fast moving items |
-| `/api/ai/revenue-forecast` | GET | 3-month revenue prediction |
-| `/api/ai/customer-insights` | GET | Customer analytics |
-| `/api/ai/seasonal-demand` | GET | Indian wedding/festival season predictions |
-| `/api/ai/recommendations` | GET | Stocking recommendations |
-| `/api/ai/health` | GET | Health check |
-
-### Socket.IO Events
-
-| Event | Direction | Description |
-|-------|-----------|-------------|
-| `inventory_update` → `inventory_changed` | Client → Server → All | Real-time inventory sync |
-| `new_invoice` → `invoice_created` | Client → Server → All | New invoice notification |
-| `stock_alert` → `stock_alert_notification` | Client → Server → All | Low stock alerts |
-| `accounting_update` → `accounting_changed` | Client → Server → All | Accounting updates |
-| `join_room` | Client → Server | Room-based subscriptions |
+| `/api/ai/intent` | POST | NLU intent classification for ERP queries |
+| `/api/ai/sales-trends` | GET | Sales velocity and top-performing categories |
+| `/api/ai/inventory-insights` | GET | Dead stock and fast-moving item analysis |
+| `/api/ai/revenue-forecast` | GET | 3-month predictive revenue projection |
+| `/api/ai/seasonal-demand` | GET | Festival and wedding calendar demand curves |
+| `/api/ai/recommendations` | GET | Smart reordering & metal allocation suggestions |
 
 ---
 
-## 5. Frontend Architecture
+## 5. How to Run & Operate
 
-### Routing & Auth Flow
+### Option A: Docker Full-Stack (Recommended)
+```bash
+# Start all containers in background
+docker compose up -d --build
 
-```mermaid
-flowchart TD
-    A["/login"] --> B{Authenticated?}
-    B -->|No| A
-    B -->|Yes| C[AppLayoutWrapper]
-    C --> D[Sidebar + Main Content]
-    D --> E["/ Dashboard"]
-    D --> F["/inventory"]
-    D --> G["/customers"]
-    D --> H["/billing"]
-    D --> I["/tags"]
-    D --> J{Role: admin/manager?}
-    J -->|Yes| K["/staff"]
-    J -->|Yes| L["/analytics"]
-    J -->|Yes| M["/accounting"]
-    J -->|Yes| N["/messaging"]
-    J -->|Yes| O["/settings (placeholder)"]
-    
-    P["/invoice/:id"] -->|No sidebar| Q[InvoicePrint]
+# Open frontend in browser
+http://localhost:5173
 ```
 
-### Redux Store Slices
-
-| Slice | State Fields | Purpose |
-|-------|-------------|---------|
-| `auth` | `user`, `token`, `isAuthenticated`, `loading` | JWT auth state |
-| `inventory` | `items`, `total`, `loading`, `selectedItem` | Inventory CRUD state |
-| `customers` | `customers`, `total`, `loading`, `selectedCustomer` | Customer CRM state |
-| `billing` | `invoices`, `loading` | Invoice list state |
-| `staff` | `staff`, `loading` | Staff management state |
-| `dashboard` | `stats`, `loading` | Dashboard KPI state |
-
-### Design System
-
-The `index.css` (40KB) implements a **premium dark theme** with:
-- **Color palette**: Dark backgrounds (`#05050A`, `#0A0A0E`, `#111117`) with gold accents (`#F4BA26`, `#D4A017`)
-- **CSS custom properties**: 100+ design tokens for colors, spacing, borders, shadows
-- **Components**: Cards, buttons, forms, tables, modals, tooltips, KPI cards, charts
-- **Responsive**: Media queries for sidebar collapse and mobile layouts
-- **Animations**: Skeleton loading, shimmer effects, smooth transitions
-- **Typography**: Inter font family via Google Fonts
-
----
-
-## 6. Business Domain Details
-
-This is a jewellery-store ERP tailored for **Indian jewellers**, with:
-
-- **GST Compliance**: 3% GST (1.5% CGST + 1.5% SGST) auto-calculated on invoices
-- **HUID Tracking**: Hallmark Unique Identification (BIS India mandated)
-- **Purity System**: 24K/22K/18K gold, 999/925 silver
-- **Weight-Based Pricing**: Gross weight, net weight, stone deduction, making charges (per gram / fixed / percentage)
-- **Approval System**: Items can be sent on "approval" (try-at-home) and later converted to sale or returned
-- **Indian Currency Formatting**: Lakhs (L) and Crores (Cr)
-- **Seasonal AI**: Predictions for Akshaya Tritiya, Dhanteras/Diwali, Navratri, Wedding Season
-- **Twilio Integration**: SMS/WhatsApp campaigns for customer engagement
-- **Loyalty Points**: 1 point per ₹1,000 spent
-
----
-
-## 7. Agent Collaboration Framework
-
-The project includes a mature multi-agent infrastructure:
-
-| File | Purpose |
-|------|---------|
-| [AGENTS.md](file:///c:/Users/Neil/InVenTO/InVenTO---AI-Powered-ERP-and-Inventory-System/AGENTS.md) | Multi-agent workflow: git worktrees, coordinator/developer roles, debugging/review/PM agent protocols |
-| [GEMINI.md](file:///c:/Users/Neil/InVenTO/InVenTO---AI-Powered-ERP-and-Inventory-System/GEMINI.md) | Gemini-specific directives: use `grep_search`/`list_dir` heavily, report with `.antigravity/rules.md` compliance |
-| [.antigravity/rules.md](file:///c:/Users/Neil/InVenTO/InVenTO---AI-Powered-ERP-and-Inventory-System/.antigravity/rules.md) | Global agent rules: check state before refactors, maintain stack, preserve comments, coordinator updates |
-| [skills.md](file:///c:/Users/Neil/InVenTO/InVenTO---AI-Powered-ERP-and-Inventory-System/skills.md) | Agent development skills: description patterns, tool access, model selection, self-documentation |
-
----
-
-## 8. Observations & Notable Patterns
-
-### ✅ Strengths
-- **Clean separation of concerns** — Frontend/Backend/AI are fully isolated microservices
-- **Comprehensive data model** — Covers the full jewellery business lifecycle
-- **Real-time sync** — Socket.IO for live multi-user updates across inventory, billing, accounting
-- **Demo fallback** — Login and AI service gracefully fall back to demo data when backend/DB is unavailable
-- **Activity logging** — Full audit trail for compliance
-- **Barcode generation** — Server-side Code128 barcode rendering via `bwip-js`
-- **Role-based access** — Three-tier RBAC (admin > manager > salesperson)
-- **Premium UI** — Dark theme with gold accents appropriate for luxury jewellery brand
-
-### ⚠️ Areas to Note
-1. **`database/init.sql` is PostgreSQL DDL** — The actual app uses MongoDB (Mongoose). The SQL file appears to be a reference schema that isn't actively used.
-2. **AI Service uses mostly static/demo data** — The `revenue_forecast`, `seasonal_demand`, `recommendations`, and `customer_insights` endpoints return hardcoded data. `sales_trends` and `inventory_insights` attempt live MongoDB queries but fall back to demo data.
-3. **Login has demo fallback bypass** — If backend is down, login silently succeeds with a mock admin user and `demo-token-123`. This is useful for development but is a security concern for production.
-4. **Register endpoint has no auth guard** — `/api/auth/register` doesn't require authentication, meaning anyone could create accounts.
-5. **Settings page is a placeholder** — The `/settings` route renders a "under development" message.
-6. **Frontend `node_modules` not in frontend/** — Only the backend has `node_modules` committed/present. Frontend may need `npm install`.
-7. **No `.env` in `ai-service/`** — The ai-service `.env` file exists but appears empty.
-8. **`firebase-admin` is a dependency** — Listed in backend `package.json` and User model has `firebase_uid`, but no Firebase integration code is visible in routes.
-
----
-
-## 9. How to Run
-
-### Docker (all services)
+### Option B: Local Development
 ```bash
-docker-compose up --build
-```
+# 1. MongoDB (Port 27017)
+# Ensure MongoDB 7.0 is running locally
 
-### Local Development
-```bash
-# Backend (port 5000)
+# 2. Backend (Port 5001)
 cd backend
 npm install
 npm run dev
 
-# Frontend (port 5173)
+# 3. Frontend (Port 5173 / HTTPS 5443)
 cd frontend
 npm install
 npm run dev
 
-# AI Service (port 8000)
+# 4. AI Service (Port 8000)
 cd ai-service
 pip install -r requirements.txt
 uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-
-# MongoDB (port 27017)
-# Ensure MongoDB 7.0 is running locally or via Docker
 ```
 
-### Default Credentials
-- **Email**: `admin@invento.com`
-- **Password**: `password123`
-- **Roles available**: admin, manager, salesperson
+### Option C: Mobile Camera Scanning over HTTPS
+To enable mobile phone/tablet camera barcode scanning on your local network:
+```bash
+# Auto-detects local IP, configures SSL certificates, and binds port 5443
+./scripts/setup-https.sh
+```
 
 ---
 
-*Walkthrough generated after studying all 60+ files across the project. Ready for any task — feature development, debugging, architecture changes, or code review.*
+## 6. Database Reset & Maintenance
+
+### Nuclear Reset (Fresh Start)
+To completely drop all collections and re-seed a single clean admin user:
+```bash
+node backend/scripts/freshStart.js
+```
+
+### Default Login Credentials
+- **Email**: `admin@invento.com`
+- **Password**: `admin123`
+- **Role**: `admin`
+
+---
+
+*Walkthrough maintained for InVenTO codebase. Keep this document updated whenever new models, routes, or services are introduced.*
