@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
-import { messagingAPI } from '../services/api';
+import toast from 'react-hot-toast';
+import { messagingAPI, apiError } from '../services/api';
 import { Send, MessageSquare, Phone, Users, CheckCircle, XCircle, Clock, Plus, Zap, Megaphone } from 'lucide-react';
 
 export default function Messaging() {
@@ -15,6 +16,7 @@ export default function Messaging() {
   });
   const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
   const [sending, setSending] = useState(false);
+  const [providerConfigured, setProviderConfigured] = useState(true);
 
   useEffect(() => { loadData(); }, []);
 
@@ -25,9 +27,11 @@ export default function Messaging() {
         messagingAPI.list(), messagingAPI.segments(), messagingAPI.templates(),
       ]);
       setCampaigns(campRes.data.campaigns);
+      setProviderConfigured(Boolean(campRes.data.provider_configured));
       setSegments(segRes.data.segments);
       setTemplates(tempRes.data.templates);
-    } catch {
+    } catch (err) {
+      toast.error(apiError(err, 'Could not load campaigns.'));
       setCampaigns([]);
       setSegments([]);
       setTemplates([]);
@@ -43,10 +47,12 @@ export default function Messaging() {
     if (!form.campaign_name || !form.message_body) return;
     setSending(true);
     try {
-      await messagingAPI.create(form);
+      const res = await messagingAPI.create(form);
+      toast.success(res.data.message);
       setShowCreate(false);
       loadData();
-    } catch (err: any) { alert(err.response?.data?.error || 'Failed to send'); }
+      setTimeout(loadData, 2500);
+    } catch (err) { toast.error(apiError(err, 'Could not send the campaign.')); }
     finally { setSending(false); }
   };
 
@@ -94,6 +100,13 @@ export default function Messaging() {
           </div>
         )}
 
+        {!providerConfigured && (
+          <div className="alert-banner warning" style={{ marginBottom: 20 }}>
+            No SMS/WhatsApp provider is configured, so campaigns are recorded as a simulation and no messages are actually sent.
+            Add Twilio credentials (see .env.example) to deliver real messages.
+          </div>
+        )}
+
         {/* Action Bar */}
         <div className="filter-bar" style={{ marginBottom: 20 }}>
           <h3 style={{ fontFamily: 'Inter, sans-serif', letterSpacing: 0, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -129,8 +142,8 @@ export default function Messaging() {
                   </div>
                 </td></tr>
               ) : campaigns.map(c => (
-                <tr key={c._id}>
-                  <td style={{ fontWeight: 600 }}>{c.campaign_name}</td>
+                <tr key={c.id}>
+                  <td style={{ fontWeight: 600 }}>{c.campaign_name}{c.simulated && <span className="badge badge-info" style={{ marginLeft: 8 }}>simulated</span>}</td>
                   <td>
                     <span className="badge badge-gold" style={{ display: 'flex', alignItems: 'center', gap: 4, width: 'fit-content' }}>
                       {c.channel === 'whatsapp' ? <MessageSquare size={10} /> : <Phone size={10} />}
@@ -213,7 +226,7 @@ export default function Messaging() {
                     rows={5}
                     value={form.message_body}
                     onChange={e => setForm({ ...form, message_body: e.target.value })}
-                    placeholder="Type your message... Use {name} for customer name"
+                    placeholder="Type your message… {name} = customer's first name, {store} = your store name"
                     style={{ fontFamily: 'inherit', fontSize: '0.9rem', lineHeight: 1.6 }}
                   />
                   <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 4 }}>

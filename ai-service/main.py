@@ -4,19 +4,26 @@ computed from the store's own MongoDB data."""
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 import os
+import threading
 
 import jwt
 import numpy as np
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from bson import ObjectId
 from pymongo import MongoClient
+
+from intent.dataset import INTENTS
+from intent.model import IntentModel
+from intent import train as intent_train
 
 app = FastAPI(title="InVenTO AI Service", version="3.0.0")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_methods=["GET"],
+    allow_methods=["GET", "POST"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -31,13 +38,39 @@ db = _client.get_default_database(default="invento")
 
 
 def require_user(authorization: str = Header(default="")):
-    """Accept the same JWT the main API issues, so analytics aren't publicly readable."""
+    """Accept the same JWT the main API issues; like the API, the account must still be active
+    and the token not revoked by a password change."""
     if not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing token")
     try:
-        return jwt.decode(authorization[7:], JWT_SECRET, algorithms=["HS256"])
+        claims = jwt.decode(authorization[7:], JWT_SECRET, algorithms=["HS256"])
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
+    try:
+        account = db.users.find_one({"_id": ObjectId(str(claims.get("id")))}, {"role": 1, "is_active": 1, "token_version": 1})
+    except Exception:
+        account = None
+    if not account or account.get("is_active") is False or int(claims.get("tv") or 0) != int(account.get("token_version") or 0):
+        raise HTTPException(status_code=401, detail="Your session has ended. Please sign in again.")
+    claims["role"] = account.get("role", claims.get("role"))
+    return claims
+
+
+# Owner-configurable access (Settings → Roles / Features); defaults mirror the main API
+DEFAULT_REPORT_ROLES = {"manager"}
+
+
+def require_analytics(user=Depends(require_user)):
+    if user.get("role") == "admin":
+        return user
+    store = db.settings.find_one({"key": "store"}, {"role_permissions": 1, "modules": 1}) or {}
+    if (store.get("modules") or {}).get("analytics") is False:
+        raise HTTPException(status_code=403, detail="AI analytics is switched off in Settings → Features.")
+    perms = (store.get("role_permissions") or {}).get(user.get("role"))
+    allowed = "reports" in perms if isinstance(perms, list) else user.get("role") in DEFAULT_REPORT_ROLES
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Ask the owner to allow reports for your role.")
+    return user
 
 
 def now():
@@ -75,7 +108,7 @@ def monthly_revenue(months: int = 12):
     for _ in range(months - 1):
         since = (since - timedelta(days=1)).replace(day=1)
     rows = db.invoices.aggregate([
-        {"$match": {"billing_type": "sale", "payment_status": "paid", "invoice_date": {"$gte": since}}},
+        {"$match": {"billing_type": "sale", "status": {"$ne": "cancelled"}, "invoice_date": {"$gte": since}}},
         {"$group": {
             "_id": {"$dateToString": {"format": "%Y-%m", "date": "$invoice_date", "timezone": TZ_NAME}},
             "revenue": {"$sum": "$grand_total"},
@@ -159,10 +192,10 @@ def health():
 
 
 @app.get("/api/ai/sales-trends")
-def sales_trends(_user=Depends(require_user)):
+def sales_trends(_user=Depends(require_analytics)):
     monthly = monthly_revenue(12)
     cats = db.invoices.aggregate([
-        {"$match": {"billing_type": "sale", "payment_status": "paid"}},
+        {"$match": {"billing_type": "sale", "status": {"$ne": "cancelled"}}},
         {"$unwind": "$items"},
         {"$group": {
             "_id": {"category": "$items.category", "sub": "$items.sub_category"},
@@ -184,7 +217,7 @@ def sales_trends(_user=Depends(require_user)):
 
 
 @app.get("/api/ai/inventory-insights")
-def inventory_insights(_user=Depends(require_user)):
+def inventory_insights(_user=Depends(require_analytics)):
     since = now() - timedelta(days=90)
     fast = list(db.inventories.aggregate([
         {"$match": {"is_sold": True, "sold_date": {"$gte": since}}},
@@ -223,7 +256,7 @@ def inventory_insights(_user=Depends(require_user)):
 
 
 @app.get("/api/ai/revenue-forecast")
-def revenue_forecast(_user=Depends(require_user)):
+def revenue_forecast(_user=Depends(require_analytics)):
     monthly = monthly_revenue(12)
     completed = monthly[:-1]  # current month is still in progress
     active = [m for m in completed if m["revenue"] > 0]
@@ -261,19 +294,19 @@ def revenue_forecast(_user=Depends(require_user)):
 
 
 @app.get("/api/ai/customer-insights")
-def customer_insights(_user=Depends(require_user)):
+def customer_insights(_user=Depends(require_analytics)):
     start_of_month = now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     total = db.customers.count_documents({"is_active": True})
     new_this_month = db.customers.count_documents({"is_active": True, "createdAt": {"$gte": start_of_month}})
 
     per_customer = list(db.invoices.aggregate([
-        {"$match": {"billing_type": "sale", "customer_id": {"$ne": None}}},
+        {"$match": {"billing_type": "sale", "status": {"$ne": "cancelled"}, "customer_id": {"$ne": None}}},
         {"$group": {"_id": "$customer_id", "visits": {"$sum": 1}, "spent": {"$sum": "$grand_total"}}},
     ]))
     buyers = len(per_customer)
     repeat = sum(1 for c in per_customer if c["visits"] >= 2)
     sales = db.invoices.aggregate([
-        {"$match": {"billing_type": "sale"}},
+        {"$match": {"billing_type": "sale", "status": {"$ne": "cancelled"}}},
         {"$group": {"_id": None, "avg": {"$avg": "$grand_total"}}},
     ])
     avg = next(sales, {}).get("avg") or 0
@@ -291,7 +324,7 @@ def customer_insights(_user=Depends(require_user)):
 
 
 @app.get("/api/ai/seasonal-demand")
-def seasonal_demand(_user=Depends(require_user)):
+def seasonal_demand(_user=Depends(require_analytics)):
     current = now().month
     events = upcoming_events(4)
     return {
@@ -308,7 +341,7 @@ def seasonal_demand(_user=Depends(require_user)):
 
 
 @app.get("/api/ai/recommendations")
-def recommendations(_user=Depends(require_user)):
+def recommendations(_user=Depends(require_analytics)):
     """Stocking advice combining upcoming demand events with the store's actual stock and sales."""
     today = now()
     since = today - timedelta(days=90)
@@ -376,3 +409,113 @@ def recommendations(_user=Depends(require_user)):
     order = {"high": 0, "medium": 1, "low": 2}
     recos.sort(key=lambda r: order.get(r["urgency"], 3))
     return {"recommendations": recos[:10]}
+
+
+# ─── Intent model (trained from scratch, see intent/) ─────────────────────────
+
+_model_lock = threading.Lock()
+_retrain_lock = threading.Lock()
+_intent_model = None
+_model_mtime = 0.0
+_retrain_state = {"running": False, "last": None, "pending": False}
+
+
+def _load_model():
+    global _intent_model, _model_mtime
+    if not os.path.exists(intent_train.MODEL_PATH):
+        intent_train.train(use_feedback=True)
+    with _model_lock:
+        _model_mtime = os.path.getmtime(intent_train.MODEL_PATH)
+        _intent_model = IntentModel.load(intent_train.MODEL_PATH)
+
+
+def _current_model():
+    """Pick up a model retrained outside this process (`python -m intent.train --feedback`)."""
+    try:
+        if os.path.getmtime(intent_train.MODEL_PATH) > _model_mtime:
+            _load_model()
+    except Exception as e:  # file mid-write: keep serving the model already loaded
+        print(f"Intent model reload skipped: {e}")
+    return _intent_model
+
+
+def _retrain_background():
+    """Retrain with staff corrections and hot-swap the model; coalesces bursts of feedback."""
+    if not _retrain_lock.acquire(blocking=False):
+        _retrain_state["pending"] = True
+        return
+    try:
+        while True:
+            _retrain_state.update(running=True, pending=False)
+            intent_train.train(use_feedback=True, log=lambda *_: None)
+            _load_model()
+            _retrain_state.update(running=False, last=datetime.now(TZ).isoformat())
+            if not _retrain_state["pending"]:
+                break
+    except Exception as e:
+        print(f"Intent retrain failed: {e}")
+        _retrain_state["running"] = False
+    finally:
+        _retrain_lock.release()
+
+
+_load_model()
+# Corrections are kept in MongoDB; fold them in once at startup (a rebuilt image starts from base data)
+try:
+    if db.assistant_feedback.count_documents({}) > 0:
+        threading.Thread(target=_retrain_background, daemon=True).start()
+except Exception:
+    pass
+
+
+class IntentQuery(BaseModel):
+    text: str
+
+
+class IntentFeedback(BaseModel):
+    text: str
+    intent: str
+    predicted: str | None = None
+
+
+@app.post("/api/ai/intent")
+def classify_intent(q: IntentQuery, _user=Depends(require_user)):
+    text = q.text.strip()[:500]
+    if not text:
+        return {"intent": "greeting", "confidence": 1.0, "alternatives": []}
+    model = _current_model()
+    with _model_lock:
+        top = model.predict(text, top=3)
+    return {
+        "intent": top[0][0],
+        "confidence": round(top[0][1], 4),
+        "alternatives": [{"intent": i, "confidence": round(c, 4)} for i, c in top[1:]],
+    }
+
+
+@app.get("/api/ai/intent/info")
+def intent_info(_user=Depends(require_user)):
+    model = _current_model()
+    return {
+        **model.meta,
+        "labels": model.labels,
+        "retraining": _retrain_state["running"],
+        "last_retrain": _retrain_state["last"],
+        "feedback_total": db.assistant_feedback.count_documents({}),
+    }
+
+
+@app.post("/api/ai/intent/feedback")
+def intent_feedback(f: IntentFeedback, user=Depends(require_user)):
+    if f.intent not in INTENTS:
+        raise HTTPException(status_code=400, detail="Unknown intent")
+    text = f.text.strip()[:500]
+    if not text:
+        raise HTTPException(status_code=400, detail="Empty text")
+    db.assistant_feedback.update_one(
+        {"text": text},
+        {"$set": {"text": text, "intent": f.intent, "predicted": f.predicted, "by": user.get("full_name"), "at": datetime.now(TZ)}},
+        upsert=True,
+    )
+    threading.Thread(target=_retrain_background, daemon=True).start()
+    return {"ok": True, "retraining": True}

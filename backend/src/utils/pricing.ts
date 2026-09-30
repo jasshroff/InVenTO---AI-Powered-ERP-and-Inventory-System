@@ -36,6 +36,7 @@ export const rateFor = (rates: IMetalRates | undefined, category: string, purity
 
 export interface PricingInput {
   net_weight: number;
+  wastage_pct?: number; // value addition / wastage charged as extra metal weight
   stone_value?: number;
   making_charge_type?: 'per_gram' | 'fixed' | 'percentage';
   making_charge?: number;
@@ -43,7 +44,8 @@ export interface PricingInput {
 
 /** Metal value, making charge and pre-tax total for one piece at the given rate. */
 export const priceItem = (item: PricingInput, rate: number) => {
-  const metal_value = round2((item.net_weight || 0) * rate);
+  const chargeable = (item.net_weight || 0) * (1 + (item.wastage_pct || 0) / 100);
+  const metal_value = round2(chargeable * rate);
   const charge = item.making_charge || 0;
   let making = 0;
   switch (item.making_charge_type) {

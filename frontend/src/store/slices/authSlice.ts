@@ -18,11 +18,12 @@ interface AuthState {
   error: string | null;
 }
 
-const token = localStorage.getItem('invento_token');
-const userJson = localStorage.getItem('invento_user');
+const read = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
+const token = read('invento_token');
+const storedUser = (() => { try { return JSON.parse(read('invento_user') || 'null'); } catch { return null; } })();
 
 const initialState: AuthState = {
-  user: userJson ? JSON.parse(userJson) : null,
+  user: storedUser,
   token: token,
   isAuthenticated: !!token,
   loading: false,
@@ -60,6 +61,11 @@ const authSlice = createSlice({
       localStorage.removeItem('invento_token');
       localStorage.removeItem('invento_user');
     },
+    /** New session token after a password change (older tokens stop working). */
+    setToken: (state, action: PayloadAction<string>) => {
+      state.token = action.payload;
+      localStorage.setItem('invento_token', action.payload);
+    },
     updateUser: (state, action: PayloadAction<User>) => {
       state.user = action.payload;
       localStorage.setItem('invento_user', JSON.stringify(action.payload));
@@ -71,8 +77,9 @@ export const {
   loginStart, 
   loginSuccess, 
   loginFailure, 
-  logout, 
-  updateUser 
+  logout,
+  setToken,
+  updateUser,
 } = authSlice.actions;
 
 export default authSlice.reducer;

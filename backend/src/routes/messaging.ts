@@ -2,23 +2,39 @@ import { Router, Response } from 'express';
 import twilio from 'twilio';
 import Message from '../models/Message';
 import Customer from '../models/Customer';
-import { AuthRequest, authenticate, authorize } from '../middleware/auth';
+import Invoice from '../models/Invoice';
+import { SchemeEnrollment } from '../models/Scheme';
+import Order from '../models/Order';
+import { nextDue } from '../services/schemes';
+import { AuthRequest, authenticate, authorize, allow } from '../middleware/auth';
 import { getSettings } from '../utils/settings';
 import { guardObjectIdParam } from '../utils/validation';
 import { ISettings } from '../models/Settings';
+import { messageTemplatesOf } from '../utils/storeConfig';
 
 const router = Router();
 guardObjectIdParam(router);
 
-const SEGMENTS = ['all', 'buyers', 'high_value', 'birthday', 'anniversary'];
+const SEGMENTS = ['all', 'buyers', 'high_value', 'birthday', 'anniversary', 'dues', 'scheme_due', 'order_ready'];
 
 const monthRegex = () => {
   const mm = String(new Date().getMonth() + 1).padStart(2, '0');
   return { $regex: `^\\d{4}-${mm}-` }; // dates are stored as YYYY-MM-DD
 };
 
-const segmentFilter = (segment: string) => {
+const customersWithDues = async () =>
+  Invoice.distinct('customer_id', { billing_type: 'sale', status: { $ne: 'cancelled' }, balance_due: { $gt: 0 } });
+
+const segmentFilter = async (segment: string) => {
   const filter: any = { is_active: true, phone: { $ne: '' } };
+  if (segment === 'dues') filter._id = { $in: await customersWithDues() };
+  if (segment === 'scheme_due') {
+    // Scheme members whose next instalment falls due by the end of this month
+    const monthEnd = new Date(); monthEnd.setMonth(monthEnd.getMonth() + 1, 0); monthEnd.setHours(23, 59, 59, 999);
+    const active = await SchemeEnrollment.find({ status: 'active' });
+    filter._id = { $in: active.filter(e => { const d = nextDue(e).date; return d && d <= monthEnd; }).map(e => e.customer_id) };
+  }
+  if (segment === 'order_ready') filter._id = { $in: await Order.distinct('customer_id', { status: 'ready' }) };
   switch (segment) {
     case 'buyers': filter.total_purchases = { $gt: 0 }; break;
     case 'high_value': filter.total_purchases = { $gte: 500000 }; break;
@@ -52,7 +68,7 @@ const twilioConfig = () => {
 };
 
 // GET /api/messaging — List campaigns
-router.get('/', authenticate, authorize('admin', 'manager'), async (_req: AuthRequest, res: Response): Promise<void> => {
+router.get('/', authenticate, allow('messaging'), async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
     const campaigns = await Message.find().select('-recipients').sort({ createdAt: -1 }).limit(50);
     res.json({ campaigns, provider_configured: Boolean(twilioConfig()) });
@@ -62,12 +78,13 @@ router.get('/', authenticate, authorize('admin', 'manager'), async (_req: AuthRe
 });
 
 // GET /api/messaging/segments/list — Customer segments with counts
-router.get('/segments/list', authenticate, authorize('admin', 'manager'), async (_req: AuthRequest, res: Response): Promise<void> => {
+router.get('/segments/list', authenticate, allow('messaging'), async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const counts = await Promise.all(SEGMENTS.map(s => Customer.countDocuments(segmentFilter(s))));
+    const counts = await Promise.all(SEGMENTS.map(async s => Customer.countDocuments(await segmentFilter(s))));
     const names: Record<string, string> = {
       all: 'All Customers', buyers: 'Previous Buyers', high_value: 'High Value (₹5L+)',
-      birthday: 'Birthday This Month', anniversary: 'Anniversary This Month',
+      birthday: 'Birthday This Month', anniversary: 'Anniversary This Month', dues: 'Payment Due',
+      scheme_due: 'Scheme Instalment Due', order_ready: 'Order / Repair Ready',
     };
     res.json({ segments: SEGMENTS.map((id, i) => ({ id, name: names[id], count: counts[i] })) });
   } catch (error) {
@@ -76,25 +93,18 @@ router.get('/segments/list', authenticate, authorize('admin', 'manager'), async 
 });
 
 // GET /api/messaging/templates/list — Templates personalised for this store
-router.get('/templates/list', authenticate, authorize('admin', 'manager'), async (_req: AuthRequest, res: Response): Promise<void> => {
+router.get('/templates/list', authenticate, allow('messaging'), async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
     const s = await getSettings();
-    const raw = [
-      { id: 'festive', name: 'Festive Offer', body: '🪔 Namaste {name}! Celebrate the festive season with exclusive offers at {store}. Special discount on making charges — visit us today! Call {phone}.' },
-      { id: 'wedding', name: 'Wedding Season', body: '💍 Dear {name}, wedding season is here! Explore our bridal collection at {store} — necklaces, bangles, mangalsutra & more. Book your visit: {phone}.' },
-      { id: 'birthday', name: 'Birthday Wishes', body: '🎂 Happy Birthday {name}! Wishing you a sparkling year ahead. Enjoy a special birthday offer at {store}, valid for 7 days.' },
-      { id: 'anniversary', name: 'Anniversary Wishes', body: '💕 Happy Anniversary {name}! Celebrate your special day with a gift that lasts forever. Special offers await you at {store}.' },
-      { id: 'new_arrival', name: 'New Arrivals', body: '✨ Hi {name}! Fresh designs have just arrived at {store}, {city}. Visit us to see the latest collection.' },
-      { id: 'rate_update', name: 'Gold Rate Update', body: "📊 Today's rates at {store} — 22K Gold: ₹{gold_rate}/g | 24K Gold: ₹{gold24_rate}/g | Silver: ₹{silver_rate}/g. Call {phone}." },
-    ];
-    res.json({ templates: raw.map(t => ({ ...t, body: fillStore(t.body, s) })) });
+    const raw = messageTemplatesOf(s); // owner-editable in Settings → Messages
+    res.json({ templates: raw.map((t: any) => ({ ...t, body: fillStore(t.body, s) })) });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error.' });
   }
 });
 
 // GET /api/messaging/:id — Campaign details
-router.get('/:id', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.get('/:id', authenticate, allow('messaging'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const campaign = await Message.findById(req.params.id);
     if (!campaign) { res.status(404).json({ error: 'Campaign not found.' }); return; }
@@ -105,7 +115,7 @@ router.get('/:id', authenticate, authorize('admin', 'manager'), async (req: Auth
 });
 
 // POST /api/messaging — Create and send campaign
-router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/', authenticate, allow('messaging'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { campaign_name, message_body, template } = req.body;
     const channel = req.body.channel === 'sms' ? 'sms' : 'whatsapp';
@@ -118,7 +128,7 @@ router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRe
 
     const settings = await getSettings();
     const body = fillStore(String(message_body), settings);
-    const customers = await Customer.find(segmentFilter(segment)).select('full_name phone');
+    const customers = await Customer.find(await segmentFilter(segment)).select('full_name phone');
     if (customers.length === 0) {
       res.status(400).json({ error: 'No customers with a phone number in this segment.' });
       return;

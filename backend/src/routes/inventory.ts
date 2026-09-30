@@ -3,11 +3,14 @@ import Inventory from '../models/Inventory';
 import Tag from '../models/Tag';
 import Activity from '../models/Activity';
 import { nextSequence } from '../models/Counter';
-import { AuthRequest, authenticate, authorize } from '../middleware/auth';
+import { AuthRequest, authenticate, authorize, allow } from '../middleware/auth';
+import { roleCan } from '../utils/storeConfig';
 import { getSettings } from '../utils/settings';
 import { rateFor, priceItem } from '../utils/pricing';
 import { escapeRegex, guardObjectIdParam, pick, toNumber } from '../utils/validation';
 import bwipjs from 'bwip-js';
+import { broadcast } from '../utils/realtime';
+import { cleanCode, findByCode, pieceState } from '../utils/scan';
 
 const router = Router();
 guardObjectIdParam(router);
@@ -16,10 +19,10 @@ const CATEGORIES = ['gold', 'silver', 'diamond', 'platinum'];
 const MAKING_TYPES = ['per_gram', 'fixed', 'percentage'];
 const EDITABLE_FIELDS = [
   'barcode', 'category', 'sub_category', 'item_name', 'description', 'huid', 'purity',
-  'gross_weight', 'net_weight', 'stone_weight', 'stone_value', 'making_charge_type', 'making_charge',
+  'gross_weight', 'net_weight', 'stone_weight', 'stone_value', 'wastage_pct', 'making_charge_type', 'making_charge',
   'cost_price', 'quantity', 'min_stock_level', 'location', 'supplier', 'supplier_invoice', 'image_url',
 ] as const;
-const NUMERIC_FIELDS = ['gross_weight', 'net_weight', 'stone_weight', 'stone_value', 'making_charge', 'cost_price', 'quantity', 'min_stock_level'];
+const NUMERIC_FIELDS = ['gross_weight', 'net_weight', 'stone_weight', 'stone_value', 'wastage_pct', 'making_charge', 'cost_price', 'quantity', 'min_stock_level'];
 
 /** Validate an inventory payload; `full` requires every mandatory field (create). */
 const sanitizeItem = (body: any, full: boolean) => {
@@ -51,17 +54,20 @@ const sanitizeItem = (body: any, full: boolean) => {
   if (data.category !== undefined && !CATEGORIES.includes(data.category)) errors.push('Invalid category.');
   if (data.making_charge_type !== undefined && !MAKING_TYPES.includes(data.making_charge_type)) errors.push('Invalid making charge type.');
   if (data.quantity !== undefined && !Number.isInteger(data.quantity)) errors.push('Quantity must be a whole number.');
+  if (data.wastage_pct !== undefined && data.wastage_pct > 50) errors.push('Wastage / VA above 50% looks wrong.');
   if (data.gross_weight !== undefined && data.net_weight !== undefined && data.net_weight > data.gross_weight) {
     errors.push('Net weight cannot exceed gross weight.');
   }
   return { data, errors };
 };
 
-/** Attach the live estimated price (today's rate, pre-GST) to each item. */
-const withEstimates = async (items: any[]) => {
+/** Attach the live estimated price (today's rate, pre-GST); purchase cost is hidden from counter staff. */
+const withEstimates = async (items: any[], req?: AuthRequest) => {
   const settings = await getSettings();
+  const hideCost = !roleCan(settings, req?.user?.role, 'view_cost');
   return items.map(doc => {
     const item = typeof doc.toJSON === 'function' ? doc.toJSON() : doc;
+    if (hideCost) delete item.cost_price;
     const rate = rateFor(settings.metal_rates, item.category, item.purity);
     return { ...item, current_rate: rate, estimated_price: rate ? priceItem(item, rate).item_total : 0 };
   });
@@ -91,7 +97,7 @@ router.get('/', authenticate, async (req: AuthRequest, res: Response): Promise<v
       Inventory.countDocuments(filter),
     ]);
 
-    res.json({ items: await withEstimates(items), total, page: pageNum, limit: limitNum });
+    res.json({ items: await withEstimates(items, req), total, page: pageNum, limit: limitNum });
   } catch (error) {
     console.error('Inventory list error:', error);
     res.status(500).json({ error: 'Internal server error.' });
@@ -119,12 +125,27 @@ router.get('/alerts/active', authenticate, async (_req: AuthRequest, res: Respon
   }
 });
 
+// GET /api/inventory/lookup?code= — what a scanned barcode / item code / HUID / tag number is
+router.get('/lookup', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const code = cleanCode(req.query.code);
+    if (!code) { res.status(400).json({ error: 'Scan or type a code.' }); return; }
+    const item = await findByCode(code);
+    if (!item) { res.status(404).json({ error: `No piece found for “${code}”.`, code }); return; }
+    const [withPrice] = await withEstimates([item], req);
+    res.json({ item: withPrice, ...(await pieceState(item)), code });
+  } catch (error) {
+    console.error('Lookup error:', error);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
 // GET /api/inventory/:id
 router.get('/:id', authenticate, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const item = await Inventory.findById(req.params.id);
     if (!item) { res.status(404).json({ error: 'Item not found.' }); return; }
-    const [withPrice] = await withEstimates([item]);
+    const [withPrice] = await withEstimates([item], req);
     res.json({ item: withPrice });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error.' });
@@ -163,11 +184,28 @@ const generateItemCode = async (category: string): Promise<string> => {
   return `${prefix}${String(seq).padStart(6, '0')}`;
 };
 
+/** A barcode or HUID must identify one piece in stock, or scanning becomes ambiguous. */
+const codeClash = async (data: { barcode?: string; huid?: string }, exceptId?: any) => {
+  for (const [field, label] of [['barcode', 'barcode'], ['huid', 'HUID']] as const) {
+    const value = String(data[field] || '').trim();
+    if (!value) continue;
+    const other = await Inventory.findOne({
+      _id: { $ne: exceptId }, is_active: true, is_sold: false,
+      [field]: { $regex: `^${escapeRegex(value)}$`, $options: 'i' },
+    }).select('item_code item_name');
+    if (other) return `${label} ${value} is already on ${other.item_name} (${other.item_code}).`;
+  }
+  return '';
+};
+
 // POST /api/inventory — Create item
-router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/', authenticate, allow('inventory_edit'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { data, errors } = sanitizeItem(req.body, true);
     if (errors.length) { res.status(400).json({ error: errors[0], errors }); return; }
+
+    const clash = await codeClash(data);
+    if (clash) { res.status(409).json({ error: clash }); return; }
 
     const settings = await getSettings();
     if (!settings.categories.includes(data.category)) {
@@ -202,8 +240,7 @@ router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRe
       description: `Stock in: ${item.item_name} (${item.item_code})`,
     });
 
-    const io = req.app.get('io');
-    if (io) io.emit('inventory_changed', { action: 'added', item });
+    broadcast(req, 'inventory_changed', { action: 'added', item_code: item.item_code, item_name: item.item_name });
 
     res.status(201).json({ item });
   } catch (error: any) {
@@ -213,7 +250,7 @@ router.post('/', authenticate, authorize('admin', 'manager'), async (req: AuthRe
 });
 
 // PUT /api/inventory/:id
-router.put('/:id', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/:id', authenticate, allow('inventory_edit'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const existing = await Inventory.findById(req.params.id);
     if (!existing || !existing.is_active) { res.status(404).json({ error: 'Item not found.' }); return; }
@@ -225,6 +262,8 @@ router.put('/:id', authenticate, authorize('admin', 'manager'), async (req: Auth
     if (net > gross) errors.push('Net weight cannot exceed gross weight.');
     if (data.item_name === '') errors.push('Item name cannot be empty.');
     if (errors.length) { res.status(400).json({ error: errors[0], errors }); return; }
+    const clash = await codeClash(data, existing._id);
+    if (clash) { res.status(409).json({ error: clash }); return; }
 
     const item = await Inventory.findByIdAndUpdate(req.params.id, data, { new: true });
 
@@ -235,8 +274,7 @@ router.put('/:id', authenticate, authorize('admin', 'manager'), async (req: Auth
       making_charge: item!.making_charge, making_charge_type: item!.making_charge_type, stone_value: item!.stone_value,
     });
 
-    const io = req.app.get('io');
-    if (io) io.emit('inventory_changed', { action: 'updated', item });
+    broadcast(req, 'inventory_changed', { action: 'updated', item_code: item!.item_code, item_name: item!.item_name });
 
     res.json({ item });
   } catch (error) {
@@ -246,7 +284,7 @@ router.put('/:id', authenticate, authorize('admin', 'manager'), async (req: Auth
 });
 
 // DELETE /api/inventory/:id (soft delete)
-router.delete('/:id', authenticate, authorize('admin'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/:id', authenticate, allow('inventory_delete'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const existing = await Inventory.findById(req.params.id);
     if (!existing || !existing.is_active) { res.status(404).json({ error: 'Item not found.' }); return; }
@@ -256,8 +294,7 @@ router.delete('/:id', authenticate, authorize('admin'), async (req: AuthRequest,
     await existing.save();
     await Tag.deleteMany({ inventory_id: existing._id });
 
-    const io = req.app.get('io');
-    if (io) io.emit('inventory_changed', { action: 'deleted', id: existing._id });
+    broadcast(req, 'inventory_changed', { action: 'deleted', item_code: existing.item_code, item_name: existing.item_name });
 
     res.json({ message: 'Item deleted successfully.' });
   } catch (error) {

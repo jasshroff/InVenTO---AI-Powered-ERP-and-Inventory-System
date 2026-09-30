@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import User from '../models/User';
 import bcrypt from 'bcryptjs';
-import { AuthRequest, authenticate, authorize } from '../middleware/auth';
+import { AuthRequest, authenticate, authorize, allow, forgetAccount } from '../middleware/auth';
 import { EMAIL_RE, guardObjectIdParam, normalizePhone, pick } from '../utils/validation';
 
 const router = Router();
@@ -20,7 +20,7 @@ const wouldRemoveLastAdmin = async (userId: string, nextRole?: string, nextActiv
 };
 
 // GET /api/staff
-router.get('/', authenticate, authorize('admin', 'manager'), async (_req: AuthRequest, res: Response): Promise<void> => {
+router.get('/', authenticate, allow('staff_view'), async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
     const staff = await User.find().select('-password_hash').sort({ createdAt: 1 });
     res.json({ staff });
@@ -30,7 +30,7 @@ router.get('/', authenticate, authorize('admin', 'manager'), async (_req: AuthRe
 });
 
 // GET /api/staff/:id
-router.get('/:id', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.get('/:id', authenticate, allow('staff_view'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const user = await User.findById(req.params.id).select('-password_hash');
     if (!user) { res.status(404).json({ error: 'Staff not found.' }); return; }
@@ -69,8 +69,10 @@ router.put('/:id', authenticate, authorize('admin'), async (req: AuthRequest, re
       return;
     }
 
+    if (update.is_active === false) update.$inc = { token_version: 1 };
     const user = await User.findByIdAndUpdate(req.params.id, update, { new: true }).select('-password_hash');
     if (!user) { res.status(404).json({ error: 'Staff not found.' }); return; }
+    forgetAccount(String(user._id));
     res.json({ user });
   } catch (error) {
     console.error('Staff update error:', error);
@@ -87,8 +89,9 @@ router.put('/:id/password', authenticate, authorize('admin'), async (req: AuthRe
       return;
     }
     const password_hash = await bcrypt.hash(String(password), 10);
-    const user = await User.findByIdAndUpdate(req.params.id, { password_hash });
+    const user = await User.findByIdAndUpdate(req.params.id, { password_hash, $inc: { token_version: 1 } });
     if (!user) { res.status(404).json({ error: 'Staff not found.' }); return; }
+    forgetAccount(String(user._id)); // their old sessions end now
     res.json({ message: 'Password updated successfully.' });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error.' });
@@ -106,8 +109,9 @@ router.delete('/:id', authenticate, authorize('admin'), async (req: AuthRequest,
       res.status(400).json({ error: 'The store must keep at least one active admin.' });
       return;
     }
-    const user = await User.findByIdAndUpdate(req.params.id, { is_active: false }, { new: true });
+    const user = await User.findByIdAndUpdate(req.params.id, { is_active: false, $inc: { token_version: 1 } }, { new: true });
     if (!user) { res.status(404).json({ error: 'Staff not found.' }); return; }
+    forgetAccount(String(user._id));
     res.json({ message: 'Staff deactivated.' });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error.' });

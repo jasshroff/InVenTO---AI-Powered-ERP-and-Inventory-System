@@ -13,9 +13,9 @@ import { loginSuccess, logout } from '../store/slices/authSlice';
 import { fullLoaded } from '../store/slices/settingsSlice';
 import {
   AddressTaxSection, BusinessSection, Field, InvoiceBankSection, JewellerySection,
-  toPayload, validateSection,
 } from '../components/StoreForm';
-import type { FormErrors, Section, StoreFormState } from '../components/StoreForm';
+import { toPayload, validateSection } from '../components/storeFormUtils';
+import type { FormErrors, Section, StoreFormState } from '../components/storeFormUtils';
 import { CATEGORY_LABELS, EMAIL_RE, formatINR, initialsOf, rateFieldsFor, storeAddressLines } from '../utils/business';
 
 const EDITIONS = [
@@ -66,9 +66,10 @@ export default function SetupWizard() {
     business_name: '', legal_name: '', owner_name: '', tagline: '', logo: '',
     phone: '', alt_phone: '', email: '', website: '',
     address_line1: '', address_line2: '', city: '', state: '', pincode: '',
-    gstin: '', pan: '', bis_license: '', gst_rate: '3',
+    gstin: '', pan: '', bis_license: '', gst_rate: '3', repair_gst_rate: '18',
     categories: ['gold', 'silver', 'diamond'],
     metal_rates: {}, loyalty_amount_per_point: '1000',
+    max_discount_pct_salesperson: '2', max_discount_pct_manager: '5', enforce_cash_limit: true, allow_credit_sales: true,
     invoice_prefix: '', approval_prefix: '', item_code_prefix: '', customer_code_prefix: 'CUST', tag_prefix: '',
     bank_name: '', bank_branch: '', bank_account_name: '', bank_account_number: '', bank_ifsc: '', upi_id: '',
     jurisdiction: '', invoice_footer: 'Thank you for shopping with us!', invoice_terms: '',

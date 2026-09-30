@@ -1,4 +1,5 @@
 import Settings, { ISettings } from '../models/Settings';
+import { MESSAGE_TEMPLATE_DEFAULTS, appearanceOf, permissionCatalog, storeConfig } from './storeConfig';
 
 let cached: ISettings | null = null;
 
@@ -26,4 +27,8 @@ export const publicSettings = (s: ISettings) => ({
   logo: s.logo,
   city: s.city,
   state: s.state,
+  appearance: appearanceOf(s),
 });
+
+/** Full settings for signed-in users, with every customisation block resolved over its defaults. */
+export const fullSettings = (s: ISettings) => ({ ...s.toJSON(), ...storeConfig(s), permission_catalog: permissionCatalog(), message_template_defaults: MESSAGE_TEMPLATE_DEFAULTS });

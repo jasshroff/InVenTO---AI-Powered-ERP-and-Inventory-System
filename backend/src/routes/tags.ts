@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import Tag from '../models/Tag';
 import Inventory from '../models/Inventory';
 import { nextSequence } from '../models/Counter';
-import { AuthRequest, authenticate, authorize } from '../middleware/auth';
+import { AuthRequest, authenticate, authorize, allow } from '../middleware/auth';
 import { getSettings } from '../utils/settings';
 import { rateFor, priceItem } from '../utils/pricing';
 import { guardObjectIdParam } from '../utils/validation';
@@ -11,18 +11,27 @@ import { guardObjectIdParam } from '../utils/validation';
 const router = Router();
 guardObjectIdParam(router);
 
-/** Tags show an indicative price at today's rate including GST. */
+/**
+ * Tags show an indicative price at today's rate including GST — priced exactly like the bill
+ * (wastage/VA, making, stones) from the live stock record, so an edited piece never prints stale details.
+ */
 const withPrices = async (tags: any[]) => {
   const settings = await getSettings();
   const gst = (settings.gst_rate ?? 3) / 100;
+  const items = await Inventory.find({ _id: { $in: tags.map(t => t.inventory_id) } });
+  const byId = new Map(items.map(i => [String(i._id), i]));
   return tags.map(doc => {
     const tag = doc.toJSON();
-    const rate = rateFor(settings.metal_rates, tag.category, tag.purity);
-    const pre = rate ? priceItem({
-      net_weight: tag.net_weight, stone_value: tag.stone_value,
-      making_charge: tag.making_charge, making_charge_type: tag.making_charge_type,
-    }, rate).item_total : 0;
-    return { ...tag, metal_rate: rate, selling_price: Math.round(pre * (1 + gst)) };
+    const item: any = byId.get(String(tag.inventory_id));
+    const live = item ? {
+      item_code: item.item_code, item_name: item.item_name, category: item.category, purity: item.purity, huid: item.huid,
+      gross_weight: item.gross_weight, net_weight: item.net_weight, stone_weight: item.stone_weight || 0, stone_value: item.stone_value || 0,
+      making_charge: item.making_charge, making_charge_type: item.making_charge_type, wastage_pct: item.wastage_pct || 0,
+    } : { stone_weight: 0, wastage_pct: 0 };
+    const merged = { ...tag, ...live };
+    const rate = rateFor(settings.metal_rates, merged.category, merged.purity);
+    const pre = rate ? priceItem(merged, rate).item_total : 0;
+    return { ...merged, metal_rate: rate, selling_price: Math.round(pre * (1 + gst)) };
   });
 };
 
@@ -46,7 +55,7 @@ router.get('/', authenticate, async (req: AuthRequest, res: Response): Promise<v
 });
 
 // POST /api/tags/generate — Generate tags for inventory items
-router.post('/generate', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/generate', authenticate, allow('tags_manage'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { inventory_ids } = req.body;
     if (!Array.isArray(inventory_ids) || inventory_ids.length === 0) {
@@ -122,7 +131,7 @@ router.put('/:id/print', authenticate, async (req: AuthRequest, res: Response): 
 });
 
 // DELETE /api/tags/:id
-router.delete('/:id', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/:id', authenticate, allow('tags_manage'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const tag = await Tag.findByIdAndDelete(req.params.id);
     if (!tag) { res.status(404).json({ error: 'Tag not found.' }); return; }

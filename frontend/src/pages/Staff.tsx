@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Topbar from '../components/Layout/Topbar';
-import { staffAPI, authAPI } from '../services/api';
+import toast from 'react-hot-toast';
+import { staffAPI, authAPI, apiError } from '../services/api';
 import { useSelector } from 'react-redux';
 import type { RootState } from '../store';
-import { Plus, Edit, Shield, ShieldCheck, ShieldAlert, UserCog } from 'lucide-react';
+import { Plus, Edit, Shield, ShieldCheck, ShieldAlert, UserCog, KeyRound, UserX, UserCheck } from 'lucide-react';
 
 export default function Staff() {
   const [staff, setStaff] = useState<any[]>([]);
@@ -22,17 +23,48 @@ export default function Staff() {
     try {
       const res = await staffAPI.list();
       setStaff(res.data.staff);
-    } catch {
+    } catch (err) {
+      toast.error(apiError(err, 'Could not load staff.'));
       setStaff([]);
     } finally { setLoading(false); }
   };
 
   const handleSave = async () => {
+    if (!form.full_name.trim() || !form.email.trim() || (isNewUser && (!form.employee_id.trim() || form.password.length < 6))) {
+      toast.error(isNewUser ? 'Fill employee ID, name, email and a password of 6+ characters' : 'Name and email are required');
+      return;
+    }
     try {
-      if (isNewUser) { await authAPI.register(form); }
-      else if (editStaff) { await staffAPI.update(editStaff.id, form); }
+      if (isNewUser) {
+        await authAPI.register(form);
+        toast.success(`${form.full_name} can now sign in with ${form.email}`);
+      } else if (editStaff) {
+        const { full_name, email, phone, role } = form;
+        await staffAPI.update(editStaff.id, { full_name, email, phone, role });
+        toast.success('Staff updated');
+      }
       setShowModal(false); loadStaff();
-    } catch (err: any) { alert(err.response?.data?.error || 'Failed to save'); }
+    } catch (err) { toast.error(apiError(err, 'Could not save.')); }
+  };
+
+  const toggleActive = async (s: any) => {
+    if (s.is_active && !confirm(`Deactivate ${s.full_name}? They will no longer be able to sign in.`)) return;
+    try {
+      if (s.is_active) await staffAPI.delete(s.id);
+      else await staffAPI.update(s.id, { is_active: true });
+      toast.success(s.is_active ? 'Staff deactivated' : 'Staff re-activated');
+      loadStaff();
+    } catch (err) { toast.error(apiError(err, 'Could not update staff.')); }
+  };
+
+  const resetPassword = async (s: any) => {
+    const pw = prompt(`New password for ${s.full_name} (min 6 characters):`);
+    if (pw === null) return;
+    if (pw.length < 6) { toast.error('Password must be at least 6 characters'); return; }
+    try {
+      await staffAPI.resetPassword(s.id, pw);
+      toast.success(`Password reset for ${s.full_name}`);
+    } catch (err) { toast.error(apiError(err, 'Could not reset password.')); }
   };
 
   const roleIcon = (role: string) => {
@@ -87,9 +119,17 @@ export default function Staff() {
                   <td>{s.last_login ? new Date(s.last_login).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : 'Never'}</td>
                   <td>
                     {user?.role === 'admin' && (
-                      <button className="btn btn-ghost btn-sm btn-icon" onClick={() => { setIsNewUser(false); setEditStaff(s); setForm({ employee_id: s.employee_id, full_name: s.full_name, email: s.email, phone: s.phone || '', role: s.role, password: '' }); setShowModal(true); }}>
-                        <Edit size={14} />
-                      </button>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <button className="btn btn-ghost btn-sm btn-icon" title="Edit" onClick={() => { setIsNewUser(false); setEditStaff(s); setForm({ employee_id: s.employee_id, full_name: s.full_name, email: s.email, phone: s.phone || '', role: s.role, password: '' }); setShowModal(true); }}>
+                          <Edit size={14} />
+                        </button>
+                        <button className="btn btn-ghost btn-sm btn-icon" title="Reset password" onClick={() => resetPassword(s)}><KeyRound size={14} /></button>
+                        {s.id !== user.id && (
+                          <button className="btn btn-ghost btn-sm btn-icon" title={s.is_active ? 'Deactivate' : 'Re-activate'} onClick={() => toggleActive(s)} style={{ color: s.is_active ? 'var(--error)' : 'var(--success)' }}>
+                            {s.is_active ? <UserX size={14} /> : <UserCheck size={14} />}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -117,7 +157,7 @@ export default function Staff() {
                 <div className="form-row form-grid-2">
                   <div className="form-group">
                     <label className="form-label">Role *</label>
-                    <select className="form-select" value={form.role} onChange={e => setForm({...form, role: e.target.value})}>
+                    <select className="form-select" value={form.role} onChange={e => setForm({...form, role: e.target.value})} disabled={!isNewUser && editStaff?.id === user?.id}>
                       <option value="admin">Admin</option><option value="manager">Manager</option><option value="salesperson">Salesperson</option>
                     </select>
                   </div>

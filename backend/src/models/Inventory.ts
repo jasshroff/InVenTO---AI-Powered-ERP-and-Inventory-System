@@ -13,6 +13,7 @@ export interface IInventory extends Document {
   net_weight: number;
   stone_weight: number;
   stone_value: number;
+  wastage_pct: number;
   making_charge_type: 'per_gram' | 'fixed' | 'percentage';
   making_charge: number;
   
@@ -50,6 +51,7 @@ const InventorySchema = new Schema<IInventory>({
   // FIX: Changed default from '' to 0 for Number types
   stone_weight: { type: Number, default: 0 },
   stone_value: { type: Number, default: 0 },
+  wastage_pct: { type: Number, default: 0, min: 0 },
   making_charge_type: { type: String, enum: ['per_gram', 'fixed', 'percentage'], default: 'per_gram' },
   making_charge: { type: Number, default: 0 },
   

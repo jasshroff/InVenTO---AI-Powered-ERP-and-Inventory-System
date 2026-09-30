@@ -1,92 +1,31 @@
-import type { ReactNode } from 'react';
+import { cloneElement, isValidElement, useId } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { Upload, X } from 'lucide-react';
 import toast from 'react-hot-toast';
-import {
-  CATEGORY_LABELS, EMAIL_RE, GSTIN_RE, IFSC_RE, PAN_RE, PHONE_RE, PINCODE_RE,
-  initialsOf, normalizePhone, rateFieldsFor, resizeImage,
-} from '../utils/business';
+import { CATEGORY_LABELS, GSTIN_RE, PINCODE_RE, initialsOf, normalizeIfsc, rateFieldsFor, resizeImage } from '../utils/business';
+import type { FormErrors, StoreFormState } from './storeFormUtils';
 
-export type StoreFormState = Record<string, any>;
 type SetField = (key: string, value: any) => void;
-export type FormErrors = Record<string, string>;
 
+/** Labelled form field; a single input/select/textarea child is linked to its label for screen readers. */
 export const Field = ({ label, required, hint, error, children, span }: {
   label: string; required?: boolean; hint?: ReactNode; error?: string; children: ReactNode; span?: number;
-}) => (
-  <div className="form-group" style={span ? { gridColumn: `span ${span}` } : undefined}>
-    <label className="form-label">{label}{required && <span style={{ color: 'var(--gold-400)' }}> *</span>}</label>
-    {children}
-    {error ? <div className="field-error">{error}</div> : hint ? <div className="field-hint">{hint}</div> : null}
-  </div>
-);
+}) => {
+  const autoId = useId();
+  const control = isValidElement(children) && ['input', 'select', 'textarea'].includes(children.type as string) ? children as ReactElement<any> : null;
+  const id = control ? control.props.id || autoId : undefined;
+  return (
+    <div className="form-group" style={span ? { gridColumn: `span ${span}` } : undefined}>
+      <label className="form-label" htmlFor={id}>{label}{required && <span style={{ color: 'var(--gold-400)' }}> *</span>}</label>
+      {control ? cloneElement(control, { id, 'aria-invalid': error ? true : undefined }) : children}
+      {error ? <div className="field-error">{error}</div> : hint ? <div className="field-hint">{hint}</div> : null}
+    </div>
+  );
+};
 
 const input = (form: StoreFormState, set: SetField, key: string, props: any = {}) => (
   <input className="form-input" value={form[key] ?? ''} onChange={e => set(key, e.target.value)} {...props} />
 );
-
-/** Turn saved settings into editable form state (rates & terms as editable strings). */
-export const toFormState = (s: any): StoreFormState => ({
-  ...s,
-  invoice_terms: (s.invoice_terms || []).join('\n'),
-  metal_rates: Object.fromEntries(
-    Object.entries(s.metal_rates || {}).filter(([k]) => k !== 'updated_at').map(([k, v]) => [k, v ? String(v) : '']),
-  ),
-});
-
-/** Form state → API payload. */
-export const toPayload = (form: StoreFormState) => {
-  const out: Record<string, any> = { ...form };
-  delete out.metal_rates;
-  delete out.updated_at;
-  delete out.createdAt;
-  delete out._id;
-  delete out.id;
-  delete out.key;
-  delete out.setup_completed;
-  out.phone = normalizePhone(form.phone);
-  if (form.alt_phone) out.alt_phone = normalizePhone(form.alt_phone);
-  out.gstin = (form.gstin || '').toUpperCase().trim();
-  out.pan = (form.pan || '').toUpperCase().trim();
-  out.bank_ifsc = (form.bank_ifsc || '').toUpperCase().trim();
-  out.invoice_terms = String(form.invoice_terms || '').split('\n').map((t: string) => t.trim()).filter(Boolean);
-  out.metal_rates = Object.fromEntries(
-    Object.entries(form.metal_rates || {}).filter(([, v]) => v !== '' && v !== undefined).map(([k, v]) => [k, Number(v)]),
-  );
-  return out;
-};
-
-export type Section = 'business' | 'address' | 'jewellery' | 'invoice';
-
-export const validateSection = (section: Section, form: StoreFormState): FormErrors => {
-  const e: FormErrors = {};
-  if (section === 'business') {
-    if (!form.business_name?.trim()) e.business_name = 'Enter your store name';
-    if (!PHONE_RE.test(normalizePhone(form.phone))) e.phone = 'Enter a valid 10-digit mobile number';
-    if (form.alt_phone && !/^\d{6,12}$/.test(normalizePhone(form.alt_phone))) e.alt_phone = 'Not a valid phone number';
-    if (form.email && !EMAIL_RE.test(form.email)) e.email = 'Not a valid email';
-  }
-  if (section === 'address') {
-    if (!form.address_line1?.trim()) e.address_line1 = 'Enter the shop address';
-    if (!form.city?.trim()) e.city = 'Enter the city';
-    if (!form.state) e.state = 'Choose the state';
-    if (!PINCODE_RE.test(form.pincode || '')) e.pincode = 'Pincode must be 6 digits';
-    const gstin = (form.gstin || '').toUpperCase();
-    if (gstin && !GSTIN_RE.test(gstin)) e.gstin = 'GSTIN should look like 24ABCDE1234F1Z5';
-    if (form.pan && !PAN_RE.test(String(form.pan).toUpperCase())) e.pan = 'PAN should look like ABCDE1234F';
-    const rate = Number(form.gst_rate);
-    if (!(rate >= 0 && rate <= 28)) e.gst_rate = 'Between 0 and 28';
-  }
-  if (section === 'jewellery') {
-    if (!form.categories?.length) e.categories = 'Choose at least one';
-    for (const [k, v] of Object.entries(form.metal_rates || {})) {
-      if (v !== '' && !(Number(v) >= 0)) e[`rate_${k}`] = 'Invalid rate';
-    }
-  }
-  if (section === 'invoice') {
-    if (form.bank_ifsc && !IFSC_RE.test(String(form.bank_ifsc).toUpperCase())) e.bank_ifsc = 'IFSC should look like SBIN0001234';
-  }
-  return e;
-};
 
 // ---------------------------------------------------------------------------
 
@@ -116,16 +55,38 @@ export function BusinessSection({ form, set, errors }: { form: StoreFormState; s
       </Field>
 
       <Field label="Store phone (mobile)" required span={4} error={errors.phone}>
-        {input(form, set, 'phone', { placeholder: '98765 43210', inputMode: 'tel' })}
+        {input(form, set, 'phone', { placeholder: 'e.g. 91795 59000', inputMode: 'tel' })}
       </Field>
-      <Field label="Landline / alternate" span={4} error={errors.alt_phone}>
-        {input(form, set, 'alt_phone', { placeholder: '079 2550 1234', inputMode: 'tel' })}
+      <Field label="Other mobile numbers" span={4} error={errors.alt_phone} hint="Separate with commas">
+        {input(form, set, 'alt_phone', { placeholder: 'e.g. 94259 50004, 99777 20099', inputMode: 'tel' })}
       </Field>
-      <Field label="Email" span={4} error={errors.email}>
+      <Field label="Landline (with STD code)" span={4} error={errors.landline}>
+        {input(form, set, 'landline', { placeholder: 'e.g. 07325-254921', inputMode: 'tel' })}
+      </Field>
+      <Field label="Email" span={6} error={errors.email}>
         {input(form, set, 'email', { placeholder: 'store@example.com', type: 'email' })}
       </Field>
       <Field label="Website" span={6}>
         {input(form, set, 'website', { placeholder: 'www.example.com' })}
+      </Field>
+
+      <Field label="Hallmark / certification logo" span={6} hint="e.g. your BIS hallmark mark — printed on invoices">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div className="logo-preview" style={{ background: '#fff' }}>
+            {form.hallmark_logo ? <img src={form.hallmark_logo} alt="Hallmark logo" /> : <span style={{ fontSize: '0.7rem', color: '#999' }}>BIS</span>}
+          </div>
+          <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+            <Upload size={14} /> {form.hallmark_logo ? 'Change' : 'Upload'}
+            <input type="file" accept="image/*" hidden onChange={async e => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              try { set('hallmark_logo', await resizeImage(file)); } catch (err: any) { toast.error(err.message); }
+            }} />
+          </label>
+          {form.hallmark_logo && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => set('hallmark_logo', '')}><X size={14} /> Remove</button>
+          )}
+        </div>
       </Field>
 
       <Field label="Logo" span={6} hint="PNG or JPG — resized automatically">
@@ -207,17 +168,23 @@ export function AddressTaxSection({ form, set, errors, states }: {
       <Field label="GST on jewellery (%)" span={4} error={errors.gst_rate} hint="3% for gold, silver & diamond jewellery">
         {input(form, set, 'gst_rate', { type: 'number', step: '0.01', min: 0, max: 28 })}
       </Field>
-      <Field label="BIS hallmarking registration no." span={12} hint="Optional — printed on invoices for hallmarked jewellery">
+      <Field label="GST on repairs / job work (%)" span={4} hint="Service charge on repairs (SAC 998729)">
+        {input(form, set, 'repair_gst_rate', { type: 'number', step: '0.01', min: 0, max: 28 })}
+      </Field>
+      <Field label="BIS hallmarking registration no." span={8} hint="Optional — printed on invoices for hallmarked jewellery">
         {input(form, set, 'bis_license', { placeholder: 'HM/C-XXXXXXXXXX' })}
       </Field>
     </div>
   );
 }
 
-export function JewellerySection({ form, set, errors, showPrefixes = true }: {
-  form: StoreFormState; set: SetField; errors: FormErrors; showPrefixes?: boolean;
+export function JewellerySection({ form, set, errors, showPrefixes = true, showCounterRules = true }: {
+  form: StoreFormState; set: SetField; errors: FormErrors; showPrefixes?: boolean; showCounterRules?: boolean;
 }) {
   const categories: string[] = form.categories || [];
+  const sellsBoth = categories.includes('silver') && categories.some(c => c !== 'silver');
+  // Silver bills get their own series; blank = "<gold prefix>-S" (mirrors the server)
+  const silverPrefix = (own: string, gold: string) => (own || `${gold.slice(0, 6)}-S`).toUpperCase();
   const toggle = (c: string) => set('categories', categories.includes(c) ? categories.filter(x => x !== c) : [...categories, c]);
   const setRate = (key: string, value: string) => set('metal_rates', { ...(form.metal_rates || {}), [key]: value });
   const fy = (() => {
@@ -252,22 +219,52 @@ export function JewellerySection({ form, set, errors, showPrefixes = true }: {
         <div className="field-hint">Used to price items at billing and on tags. You can update rates daily from the dashboard.</div>
       </div>
 
+      {showCounterRules && (
       <div className="form-grid-12">
-        <Field label="Loyalty: ₹ spent per point" span={6} hint="0 turns loyalty points off">
+        <Field label="Loyalty: ₹ spent per point" span={4} hint="0 turns loyalty points off">
           {input(form, set, 'loyalty_amount_per_point', { type: 'number', min: 0 })}
         </Field>
+        <Field label="Max discount — salesperson %" span={4} hint="Above this needs a manager">
+          {input(form, set, 'max_discount_pct_salesperson', { type: 'number', min: 0, max: 100, step: '0.5' })}
+        </Field>
+        <Field label="Max discount — manager %" span={4} hint="Above this needs the owner">
+          {input(form, set, 'max_discount_pct_manager', { type: 'number', min: 0, max: 100, step: '0.5' })}
+        </Field>
+        <Field label="Counter rules" span={12}>
+          <div style={{ display: 'flex', gap: 24, flexWrap: 'wrap' }}>
+            <label className="check-row">
+              <input type="checkbox" checked={form.enforce_cash_limit !== false} onChange={e => set('enforce_cash_limit', e.target.checked)} />
+              Block cash of ₹2,00,000 or more per bill (Income-tax Sec 269ST)
+            </label>
+            <label className="check-row">
+              <input type="checkbox" checked={form.allow_credit_sales !== false} onChange={e => set('allow_credit_sales', e.target.checked)} />
+              Allow credit / part payment (udhaar) for registered customers
+            </label>
+          </div>
+        </Field>
       </div>
+      )}
 
       {showPrefixes && (
         <div className="form-group">
           <label className="form-label">Numbering</label>
           <div className="form-grid-12">
-            <Field label="Invoice prefix" span={4} hint={`${form.invoice_prefix || 'INV'}/${fy}/0001`}>
+            <Field label={sellsBoth ? 'Gold invoice prefix' : 'Invoice prefix'} span={4} hint={`${form.invoice_prefix || 'INV'}/${fy}/0001`}>
               {input(form, set, 'invoice_prefix', { maxLength: 8, style: { textTransform: 'uppercase' } })}
             </Field>
-            <Field label="Approval note prefix" span={4} hint={`${form.approval_prefix || 'APR'}/${fy}/0001`}>
+            <Field label={sellsBoth ? 'Gold approval note prefix' : 'Approval note prefix'} span={4} hint={`${form.approval_prefix || 'APR'}/${fy}/0001`}>
               {input(form, set, 'approval_prefix', { maxLength: 8, style: { textTransform: 'uppercase' } })}
             </Field>
+            {sellsBoth && (
+              <>
+                <Field label="Silver invoice prefix" span={4} hint={`${silverPrefix(form.silver_invoice_prefix, form.invoice_prefix || 'INV')}/${fy}/0001`}>
+                  {input(form, set, 'silver_invoice_prefix', { maxLength: 8, placeholder: silverPrefix('', form.invoice_prefix || 'INV'), style: { textTransform: 'uppercase' } })}
+                </Field>
+                <Field label="Silver approval note prefix" span={4} hint={`${silverPrefix(form.silver_approval_prefix, form.approval_prefix || 'APR')}/${fy}/0001`}>
+                  {input(form, set, 'silver_approval_prefix', { maxLength: 8, placeholder: silverPrefix('', form.approval_prefix || 'APR'), style: { textTransform: 'uppercase' } })}
+                </Field>
+              </>
+            )}
             <Field label="Item code prefix" span={4} hint={`${form.item_code_prefix || 'IT'}GO000001`}>
               {input(form, set, 'item_code_prefix', { maxLength: 8, style: { textTransform: 'uppercase' } })}
             </Field>
@@ -288,21 +285,21 @@ export function InvoiceBankSection({ form, set, errors }: { form: StoreFormState
   return (
     <>
       <div className="form-grid-12">
-        <Field label="Bank name" span={6}>{input(form, set, 'bank_name', { placeholder: 'State Bank of India' })}</Field>
-        <Field label="Branch" span={6}>{input(form, set, 'bank_branch', { placeholder: 'Relief Road' })}</Field>
+        <Field label="Bank name" span={6}>{input(form, set, 'bank_name', { placeholder: 'e.g. State Bank of India' })}</Field>
+        <Field label="Branch" span={6}>{input(form, set, 'bank_branch', { placeholder: 'e.g. Main Branch' })}</Field>
         <Field label="Account holder name" span={6}>{input(form, set, 'bank_account_name', { placeholder: form.legal_name || form.business_name })}</Field>
-        <Field label="Account number" span={6}>{input(form, set, 'bank_account_number', { inputMode: 'numeric' })}</Field>
-        <Field label="IFSC" span={6} error={errors.bank_ifsc}>
-          <input className="form-input" value={form.bank_ifsc || ''} onChange={e => set('bank_ifsc', e.target.value.toUpperCase())} placeholder="SBIN0001234" maxLength={11} style={{ fontFamily: 'monospace' }} />
+        <Field label="Account number" span={6}>{input(form, set, 'bank_account_number', { inputMode: 'numeric', placeholder: 'Account number' })}</Field>
+        <Field label="IFSC" span={6} error={errors.bank_ifsc} hint="11 characters — the 5th is always zero (0), e.g. BARB0BURHAN">
+          <input className="form-input" value={form.bank_ifsc || ''} onChange={e => set('bank_ifsc', normalizeIfsc(e.target.value).slice(0, 11))} placeholder="e.g. SBIN0001234" style={{ fontFamily: 'monospace' }} />
         </Field>
-        <Field label="UPI ID" span={6}>{input(form, set, 'upi_id', { placeholder: 'store@okbank' })}</Field>
+        <Field label="UPI ID" span={6}>{input(form, set, 'upi_id', { placeholder: 'e.g. yourstore@okicici' })}</Field>
       </div>
       <div className="form-grid-12">
         <Field label="Jurisdiction (city)" span={6} hint="“Subject to … jurisdiction”">
           {input(form, set, 'jurisdiction', { placeholder: form.city || 'City' })}
         </Field>
         <Field label="Invoice footer note" span={6}>
-          {input(form, set, 'invoice_footer', { placeholder: 'Thank you for shopping with us!' })}
+          {input(form, set, 'invoice_footer', { placeholder: 'e.g. Thank you for shopping with us!' })}
         </Field>
         <Field label="Terms & conditions (one per line)" span={12}>
           <textarea className="form-textarea" rows={5} value={form.invoice_terms || ''} onChange={e => set('invoice_terms', e.target.value)} />

@@ -1,11 +1,10 @@
 import { Router, Response } from 'express';
 import Customer from '../models/Customer';
-import { AuthRequest, authenticate, authorize } from '../middleware/auth';
+import Invoice from '../models/Invoice';
+import { AuthRequest, authenticate, authorize, allow } from '../middleware/auth';
 import { nextSequence } from '../models/Counter';
 import { getSettings } from '../utils/settings';
-import {
-  EMAIL_RE, GSTIN_RE, PAN_RE, PINCODE_RE, PHONE_RE, escapeRegex, guardObjectIdParam, normalizePhone, pick,
-} from '../utils/validation';
+import { EMAIL_RE, GSTIN_RE, PAN_RE, PINCODE_RE, PHONE_RE, escapeRegex, guardObjectIdParam, normalizePhone, pick } from '../utils/validation';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 
@@ -78,7 +77,13 @@ router.get('/', authenticate, async (req: AuthRequest, res: Response): Promise<v
       Customer.countDocuments(filter),
     ]);
 
-    res.json({ customers, total });
+    // Outstanding balance per customer (credit / udhaar)
+    const dues = await Invoice.aggregate([
+      { $match: { customer_id: { $in: customers.map(c => c._id) }, billing_type: 'sale', status: { $ne: 'cancelled' }, balance_due: { $gt: 0 } } },
+      { $group: { _id: '$customer_id', due: { $sum: '$balance_due' } } },
+    ]);
+    const dueMap = new Map(dues.map(d => [String(d._id), Math.round(d.due * 100) / 100]));
+    res.json({ customers: customers.map(c => ({ ...c.toJSON(), balance_due: dueMap.get(String(c._id)) || 0 })), total });
   } catch (error) {
     console.error('Customer list error:', error);
     res.status(500).json({ error: 'Internal server error.' });
@@ -124,8 +129,22 @@ router.get('/export', authenticate, async (_req: AuthRequest, res: Response): Pr
   }
 });
 
+/** Dates are stored as YYYY-MM-DD; Excel may hand us a serial number, a Date or text. */
+const excelDate = (v: any): string => {
+  if (v === undefined || v === null || v === '') return '';
+  let d: Date | null = null;
+  if (typeof v === 'number' && v > 0 && v < 100000) d = new Date(Math.round((v - 25569) * 86400000));
+  else if (v instanceof Date) d = v;
+  else if (/^\d{4}-\d{2}-\d{2}$/.test(String(v).trim())) return String(v).trim();
+  else if (/^\d{1,2}[/-]\d{1,2}[/-]\d{4}$/.test(String(v).trim())) {
+    const [dd, mm, yyyy] = String(v).trim().split(/[/-]/).map(Number); // Indian style DD/MM/YYYY
+    d = new Date(Date.UTC(yyyy, mm - 1, dd));
+  }
+  return d && !Number.isNaN(d.getTime()) ? d.toISOString().slice(0, 10) : '';
+};
+
 // POST /api/customers/import — Import customers from Excel
-router.post('/import', authenticate, authorize('admin', 'manager'), upload.single('file'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.post('/import', authenticate, allow('customer_import'), upload.single('file'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!req.file) { res.status(400).json({ error: 'No file uploaded.' }); return; }
 
@@ -149,20 +168,26 @@ router.post('/import', authenticate, authorize('admin', 'manager'), upload.singl
       });
       if (existing) { skipped++; continue; }
 
+      // Spreadsheet cells can hold anything: keep text short, and drop values that aren't valid
+      const text = (a: string, b: string, max = 120) => String(row[a] ?? row[b] ?? '').trim().slice(0, max);
+      const email = text('Email', 'email');
+      const gst = text('GST Number', 'gst_number', 15).toUpperCase();
+      const pan = text('PAN Number', 'pan_number', 10).toUpperCase();
+      const pin = text('Pincode', 'pincode', 6);
       const record = {
-        full_name: fullName,
+        full_name: fullName.slice(0, 120),
         phone,
-        email: row['Email'] || row['email'] || '',
-        address: row['Address'] || row['address'] || '',
-        city: row['City'] || row['city'] || '',
-        state: row['State'] || row['state'] || '',
-        pincode: String(row['Pincode'] || row['pincode'] || ''),
-        gst_number: row['GST Number'] || row['gst_number'] || '',
-        pan_number: row['PAN Number'] || row['pan_number'] || '',
-        aadhar_number: String(row['Aadhar'] || row['aadhar_number'] || ''),
-        date_of_birth: row['Date of Birth'] || row['date_of_birth'] || '',
-        anniversary: row['Anniversary'] || row['anniversary'] || '',
-        notes: row['Notes'] || row['notes'] || '',
+        email: EMAIL_RE.test(email) ? email : '',
+        address: text('Address', 'address', 300),
+        city: text('City', 'city', 60),
+        state: text('State', 'state', 60),
+        pincode: PINCODE_RE.test(pin) ? pin : '',
+        gst_number: GSTIN_RE.test(gst) ? gst : '',
+        pan_number: PAN_RE.test(pan) ? pan : '',
+        aadhar_number: /^\d{12}$/.test(text('Aadhar', 'aadhar_number', 12)) ? text('Aadhar', 'aadhar_number', 12) : '',
+        date_of_birth: excelDate(row['Date of Birth'] ?? row['date_of_birth']),
+        anniversary: excelDate(row['Anniversary'] ?? row['anniversary']),
+        notes: text('Notes', 'notes', 500),
       };
       if (givenCode && !(await Customer.exists({ customer_code: givenCode }))) {
         await Customer.create({ ...record, customer_code: givenCode });
@@ -234,7 +259,7 @@ router.put('/:id', authenticate, async (req: AuthRequest, res: Response): Promis
 });
 
 // DELETE /api/customers/:id (soft delete)
-router.delete('/:id', authenticate, authorize('admin'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.delete('/:id', authenticate, allow('customer_delete'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const customer = await Customer.findByIdAndUpdate(req.params.id, { is_active: false }, { new: true });
     if (!customer) { res.status(404).json({ error: 'Customer not found.' }); return; }

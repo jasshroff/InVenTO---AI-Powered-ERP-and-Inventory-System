@@ -1,11 +1,29 @@
 import { Router, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import User from '../models/User';
-import { AuthRequest, authenticate, authorize, signToken, publicUser } from '../middleware/auth';
+import { AuthRequest, authenticate, authorize, signToken, publicUser, forgetAccount } from '../middleware/auth';
 import { EMAIL_RE, normalizePhone } from '../utils/validation';
 
 const router = Router();
 const ROLES = ['admin', 'manager', 'salesperson'];
+
+/** Slow down password guessing: after 8 wrong tries for an account from one address, wait 15 minutes. */
+const MAX_FAILS = 8;
+const LOCK_MS = 15 * 60 * 1000;
+const failures = new Map<string, { count: number; first: number }>();
+const attemptKey = (req: AuthRequest, email: string) => `${req.ip}|${email}`;
+const lockedFor = (key: string) => {
+  const f = failures.get(key);
+  if (!f) return 0;
+  if (Date.now() - f.first > LOCK_MS) { failures.delete(key); return 0; }
+  return f.count >= MAX_FAILS ? LOCK_MS - (Date.now() - f.first) : 0;
+};
+const recordFailure = (key: string) => {
+  const f = failures.get(key);
+  if (!f || Date.now() - f.first > LOCK_MS) failures.set(key, { count: 1, first: Date.now() });
+  else f.count++;
+  if (failures.size > 10000) failures.clear(); // bound memory
+};
 
 // POST /api/auth/login
 router.post('/login', async (req: AuthRequest, res: Response): Promise<void> => {
@@ -16,11 +34,20 @@ router.post('/login', async (req: AuthRequest, res: Response): Promise<void> => 
       return;
     }
 
-    const user = await User.findOne({ email: String(email).toLowerCase().trim(), is_active: true });
+    const normalized = String(email).toLowerCase().trim();
+    const key = attemptKey(req, normalized);
+    const wait = lockedFor(key);
+    if (wait > 0) {
+      res.status(429).json({ error: `Too many wrong passwords. Try again in ${Math.ceil(wait / 60000)} minute(s), or ask the owner to reset it.` });
+      return;
+    }
+    const user = await User.findOne({ email: normalized, is_active: true });
     if (!user || !(await bcrypt.compare(String(password), user.password_hash))) {
+      recordFailure(key);
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
+    failures.delete(key);
 
     user.last_login = new Date();
     await user.save();
@@ -99,8 +126,10 @@ router.put('/password', authenticate, async (req: AuthRequest, res: Response): P
       return;
     }
     user.password_hash = await bcrypt.hash(String(new_password), 10);
+    user.token_version = (user.token_version || 0) + 1; // sign out other devices
     await user.save();
-    res.json({ message: 'Password changed successfully.' });
+    forgetAccount(String(user._id));
+    res.json({ message: 'Password changed successfully.', token: signToken(user) });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error.' });
   }

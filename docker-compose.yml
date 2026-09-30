@@ -34,6 +34,7 @@ services:
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173}
       TZ: ${TZ:-Asia/Kolkata}
+      AI_SERVICE_URL: http://ai-service:8000
       # Optional: real SMS / WhatsApp delivery for campaigns (otherwise simulated)
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
@@ -63,9 +64,16 @@ services:
     restart: unless-stopped
     ports:
       - "5173:80"
+      - "5443:443"   # HTTPS for phones / tablets (camera scanning)
+    environment:
+      # Addresses other devices use to reach this computer; set by scripts/setup-https.sh
+      TLS_HOSTS: ${TLS_HOSTS:-}
+    volumes:
+      - tls_data:/etc/invento-tls   # the shop's local CA — keep it, or phones must trust a new one
     depends_on:
       - backend
       - ai-service
 
 volumes:
   mongo_data:
+  tls_data:

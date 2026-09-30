@@ -1,16 +1,12 @@
 import axios from 'axios';
 
-const getDynamicUrl = (port: string, pathPrefix: string) => {
-  if (typeof window === 'undefined') return `http://localhost:${port}/api`;
-  return `http://${window.location.hostname}:${port}${pathPrefix}`;
-};
-
-const API_BASE = getDynamicUrl('5001', '/api');
-const AI_BASE = getDynamicUrl('8000', '/api');
+// Same-origin: the web server (nginx in Docker, Vite in development) forwards /api to the
+// backend and /api/ai to the AI service, so every device on the shop network can use the app.
+const API_BASE = import.meta.env.VITE_API_BASE || '/api';
+const AI_BASE = import.meta.env.VITE_AI_BASE || '/api';
 
 const api = axios.create({
   baseURL: API_BASE,
-  withCredentials: true, // Crucial for cross-origin requests
   headers: {
     'Content-Type': 'application/json',
   },
@@ -31,7 +27,8 @@ ai.interceptors.request.use(attachToken);
 
 // Expired/invalid session → back to login
 const handleUnauthorized = (error: any) => {
-  if (error.response?.status === 401 && localStorage.getItem('invento_token')) {
+  const isSessionCheck = error.config?.url === '/auth/me';
+  if (error.response?.status === 401 && localStorage.getItem('invento_token') && !isSessionCheck) {
     localStorage.removeItem('invento_token');
     localStorage.removeItem('invento_user');
     if (window.location.pathname !== '/login') {
@@ -70,6 +67,8 @@ export const settingsAPI = {
 export const inventoryAPI = {
   list: (params?: any) => api.get('/inventory', { params }),
   get: (id: string) => api.get(`/inventory/${id}`),
+  /** What a scanned barcode / item code / HUID / tag number is, and whether it can be sold. */
+  lookup: (code: string) => api.get('/inventory/lookup', { params: { code } }),
   create: (data: any) => api.post('/inventory', data),
   update: (id: string, data: any) => api.put(`/inventory/${id}`, data),
   delete: (id: string) => api.delete(`/inventory/${id}`),
@@ -97,6 +96,56 @@ export const billingAPI = {
   create: (data: any) => api.post('/billing', data),
   convert: (id: string, data?: any) => api.put(`/billing/${id}/convert`, data || {}),
   returnApproval: (id: string) => api.put(`/billing/${id}/return`),
+  receivePayment: (id: string, data: { mode: string; amount: number; reference?: string }) => api.post(`/billing/${id}/payments`, data),
+  cancel: (id: string, data: { reason: string; refund_mode: string }) => api.put(`/billing/${id}/cancel`, data),
+};
+
+export const purchasesAPI = {
+  suppliers: (params?: any) => api.get('/purchases/suppliers', { params }),
+  createSupplier: (data: any) => api.post('/purchases/suppliers', data),
+  updateSupplier: (id: string, data: any) => api.put(`/purchases/suppliers/${id}`, data),
+  bills: (params?: any) => api.get('/purchases/bills', { params }),
+  createBill: (data: any) => api.post('/purchases/bills', data),
+  payBill: (id: string, data: any) => api.post(`/purchases/bills/${id}/payments`, data),
+  oldMetal: (params?: any) => api.get('/purchases/old-metal', { params }),
+  buyOldMetal: (data: any) => api.post('/purchases/old-metal', data),
+  setOldMetalStatus: (id: string, status: string) => api.put(`/purchases/old-metal/${id}/status`, { status }),
+};
+
+export const schemesAPI = {
+  plans: () => api.get('/schemes/plans'),
+  createPlan: (data: any) => api.post('/schemes/plans', data),
+  updatePlan: (id: string, data: any) => api.put(`/schemes/plans/${id}`, data),
+  enrollments: (params?: any) => api.get('/schemes/enrollments', { params }),
+  enrollment: (id: string) => api.get(`/schemes/enrollments/${id}`),
+  enroll: (data: any) => api.post('/schemes/enrollments', data),
+  payInstallment: (id: string, data: any) => api.post(`/schemes/enrollments/${id}/installments`, data),
+  close: (id: string, data: any) => api.post(`/schemes/enrollments/${id}/close`, data),
+};
+
+export const ordersAPI = {
+  list: (params?: any) => api.get('/orders', { params }),
+  get: (id: string) => api.get(`/orders/${id}`),
+  create: (data: any) => api.post('/orders', data),
+  advance: (id: string, data: any) => api.post(`/orders/${id}/advance`, data),
+  setStatus: (id: string, data: any) => api.put(`/orders/${id}/status`, data),
+  deliver: (id: string, data: any) => api.post(`/orders/${id}/deliver`, data),
+  cancel: (id: string, data: any) => api.post(`/orders/${id}/cancel`, data),
+  toStock: (id: string, data: any) => api.post(`/orders/${id}/stock`, data),
+};
+
+export const assistantAPI = {
+  status: () => api.get('/assistant/status'),
+  query: (data: { text: string; last_intent?: any; force_intent?: string }) => api.post('/assistant/query', data),
+  feedback: (data: { text: string; intent: string; predicted?: string }) => api.post('/assistant/feedback', data),
+};
+
+export const reportsAPI = {
+  salesRegister: (params?: any) => api.get('/reports/sales-register', { params }),
+  salesRegisterCsv: (params?: any) => api.get('/reports/sales-register', { params: { ...params, format: 'csv' }, responseType: 'blob' }),
+  stockValuation: () => api.get('/reports/stock-valuation'),
+  staffPerformance: (params?: any) => api.get('/reports/staff-performance', { params }),
+  customerStatement: (id: string) => api.get(`/reports/customer-statement/${id}`),
 };
 
 export const staffAPI = {
@@ -121,13 +170,45 @@ export const dashboardAPI = {
 };
 
 export const accountingAPI = {
-  list: (params?: any) => api.get('/accounting', { params }),
-  daybook: () => api.get('/accounting/daybook'),
-  cashbook: (params?: any) => api.get('/accounting/cashbook', { params }),
+  meta: () => api.get('/accounting/meta'),
+  position: () => api.get('/accounting/position'),
+  daybook: (date?: string) => api.get('/accounting/daybook', { params: { date } }),
+  ledger: (account: string, params?: any) => api.get(`/accounting/ledger/${account}`, { params }),
+  trialBalance: (params?: any) => api.get('/accounting/trial-balance', { params }),
   pnl: (params?: any) => api.get('/accounting/pnl', { params }),
-  create: (data: any) => api.post('/accounting', data),
-  delete: (id: string) => api.delete(`/accounting/${id}`),
+  outstanding: () => api.get('/accounting/outstanding'),
+  vouchers: (params?: any) => api.get('/accounting/vouchers', { params }),
+  expense: (data: any) => api.post('/accounting/expense', data),
+  contra: (data: any) => api.post('/accounting/contra', data),
+  capital: (data: any) => api.post('/accounting/capital', data),
+  deleteVoucher: (id: string) => api.delete(`/accounting/vouchers/${id}`),
+  gstr1: (month: string) => api.get('/accounting/gst/gstr1', { params: { month } }),
+  gstr3b: (month: string) => api.get('/accounting/gst/gstr3b', { params: { month } }),
+  gstr1Csv: (month: string, section: string) => api.get('/accounting/gst/gstr1.csv', { params: { month, section }, responseType: 'blob' }),
 };
+
+/** Save a blob response as a file download. */
+export const auditAPI = {
+  list: () => api.get('/audits'),
+  start: (data: { name?: string; category?: string; location?: string }) => api.post('/audits', data),
+  get: (id: string) => api.get(`/audits/${id}`),
+  scan: (id: string, code: string) => api.post(`/audits/${id}/scan`, { code }),
+  undo: (id: string, scanId: string) => api.delete(`/audits/${id}/scans/${scanId}`),
+  complete: (id: string, notes: string) => api.post(`/audits/${id}/complete`, { notes }),
+  cancel: (id: string) => api.post(`/audits/${id}/cancel`),
+  exportCsv: (id: string) => api.get(`/audits/${id}/export.csv`, { responseType: 'blob' }),
+};
+
+export const downloadBlob = (data: Blob, filename: string) => {
+  const url = window.URL.createObjectURL(new Blob([data]));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  window.URL.revokeObjectURL(url);
+};
+
+export { API_BASE };
 
 export const messagingAPI = {
   list: () => api.get('/messaging'),

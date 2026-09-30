@@ -27,6 +27,20 @@ export const PINCODE_RE = /^[1-9]\d{5}$/;
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
 
+/** IFSC's 5th character is always zero — the letter O is a common (and printed-alike) typo. */
+export const normalizeIfsc = (v: string): string => {
+  const s = String(v || '').toUpperCase().replace(/[\s-]/g, '');
+  return s.length === 11 && s[4] === 'O' ? `${s.slice(0, 4)}0${s.slice(5)}` : s;
+};
+
+/** "07325-254921, 94259 50004 / 9977720099" → checked list "07325-254921, 9425950004, 9977720099". */
+export const phoneList = (v: string): { ok: boolean; value: string } => {
+  const parts = String(v || '').split(/[,;/|]+/).map(p => p.trim()).filter(Boolean);
+  const cleaned = parts.map(p => p.replace(/[^\d-]/g, '').replace(/^-+|-+$/g, ''));
+  const ok = cleaned.every(p => { const d = p.replace(/-/g, ''); return d.length >= 6 && d.length <= 13; });
+  return { ok, value: cleaned.join(', ') };
+};
+
 /** Strip spaces, +91 / leading 0 so "+91 98765 43210" validates as a mobile number. */
 export const normalizePhone = (phone: string): string => {
   const digits = String(phone || '').replace(/\D/g, '');

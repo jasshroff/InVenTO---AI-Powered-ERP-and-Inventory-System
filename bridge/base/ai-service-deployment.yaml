@@ -1,0 +1,40 @@
+#! ai-service-deployment.yaml
+# Generated code, do not edit
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: ai-service
+    namespace: invento---ai-powered-erp-and-inventory-system
+    labels:
+        com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+        com.docker.compose.service: ai-service
+spec:
+    replicas: 1
+    selector:
+        matchLabels:
+            com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+            com.docker.compose.service: ai-service
+    strategy:
+        type: Recreate
+    template:
+        metadata:
+            labels:
+                com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+                com.docker.compose.service: ai-service
+                com.docker.compose.network.default: "true"
+        spec:
+            restartPolicy: unless-stopped
+            containers:
+                - name: invento-ai
+                  image: invento---ai-powered-erp-and-inventory-system-ai-service
+                  imagePullPolicy: IfNotPresent
+                  env:
+                    - name: JWT_SECRET
+                      value: "change-me-in-production"
+                    - name: MONGO_URI
+                      value: "mongodb://mongodb:27017/invento"
+                    - name: TZ
+                      value: "Asia/Kolkata"
+                  ports:
+                    - name: ai-service-8000
+                      containerPort: 8000

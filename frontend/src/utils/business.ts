@@ -87,16 +87,14 @@ export const stateCodeByName = (name: string): string => {
   return Object.entries(statesCache).find(([, v]) => v.toLowerCase() === n)?.[0] || '';
 };
 
+/** GST state code for a state name ("Madhya Pradesh" → "23"). */
+export const stateCodeOf = (name?: string) => (name ? stateCodeByName(name) : '');
+
 export const formatINR = (val: number, decimals = 2) =>
   `₹${Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 
-export const formatCompactINR = (val: number) => {
-  const v = Number(val || 0);
-  if (v >= 10000000) return `₹${(v / 10000000).toFixed(2)} Cr`;
-  if (v >= 100000) return `₹${(v / 100000).toFixed(2)} L`;
-  if (v >= 1000) return `₹${(v / 1000).toFixed(1)}K`;
-  return `₹${v.toLocaleString('en-IN')}`;
-};
+/** Whole-rupee amount in full, Indian grouping: ₹71,800 · ₹12,45,300 (never shortened to K / L / Cr). */
+export const formatCompactINR = (val: number) => `₹${Math.round(Number(val || 0)).toLocaleString('en-IN')}`;
 
 export const initialsOf = (name: string, max = 4) =>
   (name || '').split(/\s+/).filter(Boolean).map(w => w[0]).join('').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, max) || 'IV';
@@ -136,6 +134,16 @@ export const PHONE_RE = /^[6-9]\d{9}$/;
 export const PINCODE_RE = /^[1-9]\d{5}$/;
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 export const IFSC_RE = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+
+/** IFSC's 5th character is always zero; "BARBOBURHAN" (letter O) is read as "BARB0BURHAN". */
+export const normalizeIfsc = (v: string) => {
+  const s = String(v || '').toUpperCase().replace(/[\s-]/g, '');
+  return s.length === 11 && s[4] === 'O' ? `${s.slice(0, 4)}0${s.slice(5)}` : s;
+};
+
+/** A comma-separated list of phone numbers (landline with STD code, or mobiles). */
+export const phoneListOk = (v: string) => String(v || '').split(/[,;/|]+/).map(p => p.replace(/[^\d]/g, '')).filter(Boolean)
+  .every(d => d.length >= 6 && d.length <= 13);
 
 export const normalizePhone = (phone: string) => {
   const d = String(phone || '').replace(/\D/g, '');

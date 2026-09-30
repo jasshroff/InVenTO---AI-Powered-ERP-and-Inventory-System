@@ -2,21 +2,26 @@ import { Router, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import Settings from '../models/Settings';
 import User from '../models/User';
-import { AuthRequest, authenticate, authorize, signToken, publicUser } from '../middleware/auth';
-import { getSettings, invalidateSettings, publicSettings } from '../utils/settings';
+import { AuthRequest, authenticate, authorize, signToken, publicUser, allow } from '../middleware/auth';
+import { fullSettings, getSettings, invalidateSettings, publicSettings } from '../utils/settings';
+import {
+  sanitizeAppearance, sanitizeBillingRules, sanitizeInvoiceFormat, sanitizeMessageTemplates, sanitizeModules,
+  sanitizeRolePermissions, sanitizeTagFormat, billPrefix,
+} from '../utils/storeConfig';
+import { broadcast } from '../utils/realtime';
 import {
   INDIAN_STATES, stateCodeFor, GSTIN_RE, PAN_RE, PHONE_RE, PINCODE_RE, EMAIL_RE, IFSC_RE,
-  normalizePhone, toNumber,
+  normalizePhone, toNumber, normalizeIfsc, phoneList,
 } from '../utils/validation';
 
 const router = Router();
 
 const TEXT_FIELDS = [
   'business_name', 'legal_name', 'tagline', 'logo', 'owner_name',
-  'phone', 'alt_phone', 'email', 'website',
+  'phone', 'alt_phone', 'landline', 'email', 'website', 'hallmark_logo',
   'address_line1', 'address_line2', 'city', 'state', 'pincode',
   'gstin', 'pan', 'bis_license',
-  'invoice_prefix', 'approval_prefix', 'item_code_prefix', 'customer_code_prefix', 'tag_prefix',
+  'invoice_prefix', 'approval_prefix', 'silver_invoice_prefix', 'silver_approval_prefix', 'item_code_prefix', 'customer_code_prefix', 'tag_prefix',
   'bank_name', 'bank_account_name', 'bank_account_number', 'bank_ifsc', 'bank_branch', 'upi_id',
   'jurisdiction', 'invoice_footer',
 ] as const;
@@ -54,7 +59,7 @@ const sanitizeRates = (input: any, errors: string[]) => {
  * Validate and normalise a settings payload. With `requireCore`, the fields needed to
  * print a valid tax invoice must be present (used by first-run setup).
  */
-const sanitizeSettings = (body: any, requireCore: boolean) => {
+const sanitizeSettings = (body: any, requireCore: boolean, current?: any) => {
   const errors: string[] = [];
   const data: Record<string, any> = {};
 
@@ -64,12 +69,17 @@ const sanitizeSettings = (body: any, requireCore: boolean) => {
 
   if (data.gstin !== undefined) data.gstin = data.gstin.toUpperCase();
   if (data.pan !== undefined) data.pan = data.pan.toUpperCase();
-  if (data.bank_ifsc !== undefined) data.bank_ifsc = data.bank_ifsc.toUpperCase();
-  for (const key of ['invoice_prefix', 'approval_prefix', 'item_code_prefix', 'customer_code_prefix', 'tag_prefix'] as const) {
+  if (data.bank_ifsc !== undefined) data.bank_ifsc = normalizeIfsc(data.bank_ifsc);
+  for (const key of ['invoice_prefix', 'approval_prefix', 'silver_invoice_prefix', 'silver_approval_prefix', 'item_code_prefix', 'customer_code_prefix', 'tag_prefix'] as const) {
     if (data[key] !== undefined) data[key] = data[key].toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 8);
   }
-  for (const key of ['phone', 'alt_phone'] as const) {
-    if (data[key]) data[key] = normalizePhone(data[key]);
+  if (data.phone) data.phone = normalizePhone(data.phone);
+  // More mobiles / landline: a comma-separated list, e.g. "94259 50004, 99777 20099"
+  for (const key of ['alt_phone', 'landline'] as const) {
+    if (!data[key]) continue;
+    const list = phoneList(data[key]);
+    if (!list.ok) errors.push(`${key === 'landline' ? 'Landline' : 'Other mobile numbers'}: enter numbers separated by commas, e.g. 94259 50004, 99777 20099.`);
+    else data[key] = list.value;
   }
 
   if (requireCore) {
@@ -81,13 +91,14 @@ const sanitizeSettings = (body: any, requireCore: boolean) => {
   }
 
   if (data.phone && !PHONE_RE.test(data.phone)) errors.push('Store phone must be a valid 10-digit mobile number.');
-  if (data.alt_phone && !/^\d{6,12}$/.test(data.alt_phone)) errors.push('Alternate phone is not valid.');
   if (data.email && !EMAIL_RE.test(data.email)) errors.push('Store email is not valid.');
   if (data.pincode && !PINCODE_RE.test(data.pincode)) errors.push('Pincode must be 6 digits.');
   if (data.pan && !PAN_RE.test(data.pan)) errors.push('PAN must look like ABCDE1234F.');
-  if (data.bank_ifsc && !IFSC_RE.test(data.bank_ifsc)) errors.push('IFSC code must look like SBIN0001234.');
+  if (data.bank_ifsc && !IFSC_RE.test(data.bank_ifsc)) errors.push('IFSC is 11 characters: 4 letters, a zero, then 6 letters or digits (e.g. BARB0BURHAN).');
   if (data.logo && data.logo.length > MAX_LOGO_BYTES) errors.push('Logo image is too large (max ~300 KB).');
   if (data.logo && !data.logo.startsWith('data:image/')) errors.push('Logo must be an image.');
+  if (data.hallmark_logo && data.hallmark_logo.length > MAX_LOGO_BYTES) errors.push('Hallmark logo is too large (max ~300 KB).');
+  if (data.hallmark_logo && !data.hallmark_logo.startsWith('data:image/')) errors.push('Hallmark logo must be an image.');
 
   if (data.state !== undefined && data.state) {
     const code = stateCodeFor(data.state);
@@ -119,10 +130,26 @@ const sanitizeSettings = (body: any, requireCore: boolean) => {
     else data.gst_rate = rate;
   }
 
+  if (body?.repair_gst_rate !== undefined) {
+    const rate = toNumber(body.repair_gst_rate, NaN);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 28) errors.push('Repair GST rate must be between 0 and 28%.');
+    else data.repair_gst_rate = rate;
+  }
+
   if (body?.loyalty_amount_per_point !== undefined) {
     const n = toNumber(body.loyalty_amount_per_point, NaN);
     if (!Number.isFinite(n) || n < 0) errors.push('Loyalty amount must be zero or positive.');
     else data.loyalty_amount_per_point = n;
+  }
+
+  for (const key of ['max_discount_pct_salesperson', 'max_discount_pct_manager'] as const) {
+    if (body?.[key] === undefined) continue;
+    const n = toNumber(body[key], NaN);
+    if (!Number.isFinite(n) || n < 0 || n > 100) errors.push('Discount limits must be between 0 and 100%.');
+    else data[key] = n;
+  }
+  for (const key of ['enforce_cash_limit', 'allow_credit_sales'] as const) {
+    if (body?.[key] !== undefined) data[key] = Boolean(body[key]);
   }
 
   if (body?.categories !== undefined) {
@@ -142,6 +169,15 @@ const sanitizeSettings = (body: any, requireCore: boolean) => {
     data['metal_rates.updated_at'] = new Date();
   }
 
+  // Owner customisation blocks — each merged over what is saved now
+  if (body?.invoice_format !== undefined) data.invoice_format = sanitizeInvoiceFormat(body.invoice_format, current?.invoice_format, errors);
+  if (body?.billing_rules !== undefined) data.billing_rules = sanitizeBillingRules(body.billing_rules, current?.billing_rules, errors);
+  if (body?.modules !== undefined) data.modules = sanitizeModules(body.modules, current?.modules);
+  if (body?.role_permissions !== undefined) data.role_permissions = sanitizeRolePermissions(body.role_permissions, current?.role_permissions);
+  if (body?.tag_format !== undefined) data.tag_format = sanitizeTagFormat(body.tag_format, current?.tag_format, errors);
+  if (body?.appearance !== undefined) data.appearance = sanitizeAppearance(body.appearance, current?.appearance);
+  if (body?.message_templates !== undefined) data.message_templates = sanitizeMessageTemplates(body.message_templates, errors);
+
   return { data, errors };
 };
 
@@ -160,7 +196,7 @@ router.get('/public', async (_req, res: Response): Promise<void> => {
 // GET /api/settings — full store profile for signed-in users
 router.get('/', authenticate, async (_req: AuthRequest, res: Response): Promise<void> => {
   try {
-    res.json({ settings: await getSettings() });
+    res.json({ settings: fullSettings(await getSettings()) });
   } catch (error) {
     res.status(500).json({ error: 'Internal server error.' });
   }
@@ -190,7 +226,7 @@ router.post('/setup', setupGuard, async (req: AuthRequest, res: Response): Promi
       return;
     }
 
-    const { data, errors } = sanitizeSettings(req.body, true);
+    const { data, errors } = sanitizeSettings(req.body, true, current);
 
     // Brand-new install: the first admin account is created as part of setup.
     const needsAdmin = !req.user;
@@ -241,7 +277,7 @@ router.post('/setup', setupGuard, async (req: AuthRequest, res: Response): Promi
     const io = req.app.get('io');
     if (io) io.emit('settings_changed');
 
-    res.status(201).json({ settings, token, user });
+    res.status(201).json({ settings: fullSettings(settings!), token, user });
   } catch (error: any) {
     if (error.code === 11000) {
       res.status(409).json({ error: 'An account with this email already exists.' });
@@ -255,7 +291,12 @@ router.post('/setup', setupGuard, async (req: AuthRequest, res: Response): Promi
 // PUT /api/settings — admin edits the store profile
 router.put('/', authenticate, authorize('admin'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { data, errors } = sanitizeSettings(req.body, false);
+    const current = await getSettings();
+    const { data, errors } = sanitizeSettings(req.body, false, current);
+    // Every bill series needs its own prefix, or two bills would get the same number
+    const merged: any = { ...current.toObject(), ...data };
+    const series = [billPrefix(merged, 'sale', 'gold'), billPrefix(merged, 'sale', 'silver'), billPrefix(merged, 'approval', 'gold'), billPrefix(merged, 'approval', 'silver')];
+    if (new Set(series).size < series.length) errors.push('Gold, silver and approval-note prefixes must all be different.');
     for (const key of ['business_name', 'phone', 'address_line1', 'city', 'state', 'pincode'] as const) {
       if (data[key] === '') errors.push(`${key.replace('_', ' ')} cannot be empty.`);
     }
@@ -264,10 +305,9 @@ router.put('/', authenticate, authorize('admin'), async (req: AuthRequest, res: 
     const settings = await Settings.findOneAndUpdate({ key: 'store' }, { $set: data }, { new: true, upsert: true });
     invalidateSettings();
 
-    const io = req.app.get('io');
-    if (io) io.emit('settings_changed');
+    broadcast(req, 'settings_changed', { action: 'profile' });
 
-    res.json({ settings });
+    res.json({ settings: fullSettings(settings!) });
   } catch (error) {
     console.error('Settings update error:', error);
     res.status(500).json({ error: 'Internal server error.' });
@@ -275,7 +315,7 @@ router.put('/', authenticate, authorize('admin'), async (req: AuthRequest, res: 
 });
 
 // PUT /api/settings/rates — today's metal rates (admin or manager)
-router.put('/rates', authenticate, authorize('admin', 'manager'), async (req: AuthRequest, res: Response): Promise<void> => {
+router.put('/rates', authenticate, allow('update_rates'), async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const errors: string[] = [];
     const rates = sanitizeRates(req.body, errors);
@@ -288,8 +328,7 @@ router.put('/rates', authenticate, authorize('admin', 'manager'), async (req: Au
     const settings = await Settings.findOneAndUpdate({ key: 'store' }, { $set: update }, { new: true, upsert: true });
     invalidateSettings();
 
-    const io = req.app.get('io');
-    if (io) io.emit('settings_changed');
+    broadcast(req, 'settings_changed', { action: 'rates', metal_rates: settings!.metal_rates });
 
     res.json({ metal_rates: settings!.metal_rates });
   } catch (error) {

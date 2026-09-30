@@ -26,7 +26,9 @@ export interface ISettings extends Document {
 
   // Contact
   phone: string;
-  alt_phone: string;
+  alt_phone: string;      // more mobile numbers, comma separated
+  landline: string;       // e.g. 07325-254921
+  hallmark_logo: string;  // e.g. the store's BIS hallmark mark (small data URL), printed on invoices
   email: string;
   website: string;
 
@@ -43,15 +45,24 @@ export interface ISettings extends Document {
   pan: string;
   bis_license: string; // BIS hallmarking registration
   gst_rate: number;    // total GST % on jewellery (3% in India)
+  repair_gst_rate: number; // GST % on repair / job-work service charges
 
   // Jewellery configuration
   categories: string[]; // enabled metal categories
   metal_rates: IMetalRates;
   loyalty_amount_per_point: number; // ₹ spent per loyalty point (0 disables)
 
+  // Counter policies
+  max_discount_pct_salesperson: number;
+  max_discount_pct_manager: number;
+  enforce_cash_limit: boolean; // Income-tax Sec 269ST: no cash receipt of ₹2 lakh or more
+  allow_credit_sales: boolean; // udhaar / part payment
+
   // Numbering
   invoice_prefix: string;
   approval_prefix: string;
+  silver_invoice_prefix: string;  // '' = "<invoice_prefix>-S"
+  silver_approval_prefix: string;
   item_code_prefix: string;
   customer_code_prefix: string;
   tag_prefix: string;
@@ -68,6 +79,15 @@ export interface ISettings extends Document {
   invoice_terms: string[];
   jurisdiction: string;
   invoice_footer: string;
+
+  // Owner customisation (see utils/storeConfig.ts for shapes and defaults)
+  invoice_format: any;
+  billing_rules: any;
+  modules: any;
+  role_permissions: any;
+  tag_format: any;
+  appearance: any;
+  message_templates: any[];
 }
 
 const MetalRatesSchema = new Schema<IMetalRates>({
@@ -93,6 +113,8 @@ const SettingsSchema = new Schema<ISettings>({
 
   phone: { type: String, default: '' },
   alt_phone: { type: String, default: '' },
+  landline: { type: String, default: '' },
+  hallmark_logo: { type: String, default: '' },
   email: { type: String, default: '' },
   website: { type: String, default: '' },
 
@@ -107,13 +129,21 @@ const SettingsSchema = new Schema<ISettings>({
   pan: { type: String, default: '' },
   bis_license: { type: String, default: '' },
   gst_rate: { type: Number, default: 3, min: 0, max: 28 },
+  repair_gst_rate: { type: Number, default: 18, min: 0, max: 28 },
 
   categories: { type: [String], default: ['gold', 'silver', 'diamond', 'platinum'] },
   metal_rates: { type: MetalRatesSchema, default: () => ({}) },
   loyalty_amount_per_point: { type: Number, default: 1000, min: 0 },
 
+  max_discount_pct_salesperson: { type: Number, default: 2, min: 0, max: 100 },
+  max_discount_pct_manager: { type: Number, default: 5, min: 0, max: 100 },
+  enforce_cash_limit: { type: Boolean, default: true },
+  allow_credit_sales: { type: Boolean, default: true },
+
   invoice_prefix: { type: String, default: 'INV' },
   approval_prefix: { type: String, default: 'APR' },
+  silver_invoice_prefix: { type: String, default: '' },
+  silver_approval_prefix: { type: String, default: '' },
   item_code_prefix: { type: String, default: 'IT' },
   customer_code_prefix: { type: String, default: 'CUST' },
   tag_prefix: { type: String, default: 'TAG' },
@@ -128,6 +158,14 @@ const SettingsSchema = new Schema<ISettings>({
   invoice_terms: { type: [String], default: [] },
   jurisdiction: { type: String, default: '' },
   invoice_footer: { type: String, default: '' },
-}, { timestamps: true });
+
+  invoice_format: { type: Schema.Types.Mixed, default: () => ({}) },
+  billing_rules: { type: Schema.Types.Mixed, default: () => ({}) },
+  modules: { type: Schema.Types.Mixed, default: () => ({}) },
+  role_permissions: { type: Schema.Types.Mixed, default: () => ({}) },
+  tag_format: { type: Schema.Types.Mixed, default: () => ({}) },
+  appearance: { type: Schema.Types.Mixed, default: () => ({}) },
+  message_templates: { type: Schema.Types.Mixed, default: () => [] },
+}, { timestamps: true, minimize: false });
 
 export default mongoose.model<ISettings>('Settings', SettingsSchema);
