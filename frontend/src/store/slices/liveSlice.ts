@@ -1,7 +1,7 @@
 import { createSlice } from '@reduxjs/toolkit';
 import type { PayloadAction } from '@reduxjs/toolkit';
 
-export type LiveTopic = 'inventory' | 'billing' | 'accounts' | 'settings' | 'schemes' | 'orders' | 'audit';
+export type LiveTopic = 'inventory' | 'billing' | 'accounts' | 'settings' | 'schemes' | 'orders' | 'audit' | 'support' | 'plugins';
 
 export interface OnlineUser { id: string; name: string; role: string }
 
@@ -12,7 +12,7 @@ interface LiveState {
 }
 
 const initialState: LiveState = {
-  versions: { inventory: 0, billing: 0, accounts: 0, settings: 0, schemes: 0, orders: 0, audit: 0 },
+  versions: { inventory: 0, billing: 0, accounts: 0, settings: 0, schemes: 0, orders: 0, audit: 0, support: 0, plugins: 0 },
   online: [],
   connected: false,
 };

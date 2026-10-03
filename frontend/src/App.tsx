@@ -1,9 +1,9 @@
-import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useSelector } from 'react-redux';
 import { Toaster } from 'react-hot-toast';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Hourglass, LogOut, ServerCrash, RefreshCw } from 'lucide-react';
+import { Hourglass, LogOut, ServerCrash, RefreshCw, ShieldOff, LifeBuoy } from 'lucide-react';
 import type { RootState } from './store';
 import { useAppDispatch } from './store';
 import { logout, updateUser } from './store/slices/authSlice';
@@ -33,6 +33,8 @@ const Schemes = lazy(() => import('./pages/Schemes'));
 const Orders = lazy(() => import('./pages/Orders'));
 const OrderPrint = lazy(() => import('./pages/OrderPrint'));
 const StockAudit = lazy(() => import('./pages/StockAudit'));
+const Support = lazy(() => import('./pages/Support'));
+const AddOns = lazy(() => import('./pages/AddOns'));
 const VoiceAssistant = lazy(() => import('./components/VoiceAssistant'));
 
 const PageLoader = () => (
@@ -57,6 +59,12 @@ const BootGate = ({ children }: { children: ReactNode }) => {
   const [sessionChecked, setSessionChecked] = useState(!token);
 
   useEffect(() => { loadPublic(); }, [loadPublic]);
+  // Any API call refused because the store is suspended → reload the suspension state
+  useEffect(() => {
+    const onSuspended = () => { loadPublic(); };
+    window.addEventListener('invento:suspended', onSuspended);
+    return () => window.removeEventListener('invento:suspended', onSuspended);
+  }, [loadPublic]);
 
   useEffect(() => {
     if (sessionChecked || !token) return;
@@ -89,6 +97,37 @@ const BootGate = ({ children }: { children: ReactNode }) => {
   }
   if (status !== 'ready' || !sessionChecked) return <FullScreen><div className="suspense-spinner" /></FullScreen>;
   return <>{children}</>;
+};
+
+/**
+ * InvyoX suspended this store (or its licence lease ran out): every screen explains why, except
+ * sign-in and Support, so the owner can still reach InvyoX to restore access.
+ */
+const SuspensionGate = ({ children }: { children: ReactNode }) => {
+  const suspension = useSelector((s: RootState) => s.settings.suspension);
+  const { isAuthenticated, user } = useSelector((s: RootState) => s.auth);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const dispatch = useAppDispatch();
+  const { loadPublic } = useSettingsLoader();
+  if (!suspension || ['/login', '/support'].includes(location.pathname)) return <>{children}</>;
+  const canContact = isAuthenticated && (user?.role === 'admin' || user?.role === 'manager');
+  return (
+    <FullScreen>
+      <div className="empty-state" style={{ maxWidth: 520 }}>
+        <ShieldOff className="empty-icon" />
+        <h3>InVenTO is locked for this store</h3>
+        <p style={{ marginBottom: 16 }}>{suspension.message}</p>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
+          {canContact
+            ? <button className="btn btn-primary" onClick={() => navigate('/support')}><LifeBuoy size={16} /> Contact InvyoX support</button>
+            : !isAuthenticated && <button className="btn btn-primary" onClick={() => navigate('/login')}>Owner sign-in</button>}
+          <button className="btn btn-secondary" onClick={loadPublic}><RefreshCw size={16} /> Check again</button>
+          {isAuthenticated && <button className="btn btn-ghost" onClick={() => dispatch(logout())}><LogOut size={16} /> Sign out</button>}
+        </div>
+      </div>
+    </FullScreen>
+  );
 };
 
 const SetupPending = () => {
@@ -153,10 +192,11 @@ const AuthRoute = () => {
 };
 
 /** A page the owner can restrict (Settings → Roles) or switch off (Settings → Features). */
-const Guard = ({ perm, module, children }: { perm?: string; module?: string; children: ReactNode }) => {
+const Guard = ({ perm, module, roles, children }: { perm?: string; module?: string; roles?: string[]; children: ReactNode }) => {
   const can = useCan();
   const moduleOn = useModules();
-  if ((perm && !can(perm)) || (module && !moduleOn(module))) return <Navigate to="/" replace />;
+  const role = useSelector((s: RootState) => s.auth.user?.role);
+  if ((perm && !can(perm)) || (module && !moduleOn(module)) || (roles && !roles.includes(role || ''))) return <Navigate to="/" replace />;
   return <>{children}</>;
 };
 
@@ -193,6 +233,7 @@ export default function App() {
       <BrowserRouter>
         <BootGate>
           <Suspense fallback={<FullScreen><div className="suspense-spinner" /></FullScreen>}>
+            <SuspensionGate>
             <Routes>
               <Route path="/login" element={<LoginRoute />} />
               <Route path="/setup" element={<SetupRoute />} />
@@ -214,6 +255,8 @@ export default function App() {
                   <Route path="/messaging" element={<Guard perm="messaging" module="messaging"><Messaging /></Guard>} />
                   <Route path="/purchases" element={<Guard perm="purchases" module="purchases"><Purchases /></Guard>} />
                   <Route path="/reports" element={<Guard perm="reports" module="reports"><Reports /></Guard>} />
+                  <Route path="/support" element={<Guard roles={['admin', 'manager']}><Support /></Guard>} />
+                  <Route path="/addons" element={<AddOns />} />
                 </Route>
 
                 <Route path="/invoice/:id" element={<InvoicePrint />} />
@@ -222,6 +265,7 @@ export default function App() {
 
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </SuspensionGate>
           </Suspense>
         </BootGate>
       </BrowserRouter>

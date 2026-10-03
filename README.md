@@ -148,6 +148,24 @@ if another counter changes settings meanwhile.
 effect immediately on their open sessions; changing your own password signs out your other devices;
 repeated wrong passwords lock that login for 15 minutes.
 
+### InvyoX support (optional, owner-approved)
+
+Menu → **Support** lets the owner chat with InvyoX (each request becomes a tracked ticket) and,
+when they choose, start a **Support Session**: pick exactly what InvyoX may do, read out a one-time
+code, end it any time. Every remote change is signed by InvyoX, checked by the store against what the
+owner approved, recorded under **Support → History** (who, what, why, old → new) and can be undone.
+There is no hidden developer access, and no customer or business records are sent.
+
+**Add-ons** (menu → Add-ons): features InvyoX builds just for one store — extra reports and dashboard
+figures — without changing the shared software. The owner approves each one (seeing what data it
+reads); it runs in a sandbox and can be switched off, removed or restored at any time.
+
+**Licence:** once a store has connected to InvyoX it needs a licence that renews automatically on
+every check-in (valid 30 days). If InvyoX suspends the store, or it can't check in for longer than
+that, InVenTO locks — only sign-in and Support keep working — and unlocks at the next successful
+check-in. Without `INVYOX_CLOUD_URL` a never-connected install runs fully offline.
+Architecture, trust model and APIs: [docs/INVYOX_SUPPORT.md](docs/INVYOX_SUPPORT.md).
+
 ### The assistant's own model (no external AI, no API key)
 
 Questions are understood by an intent classifier **trained from scratch** in `ai-service/intent/`

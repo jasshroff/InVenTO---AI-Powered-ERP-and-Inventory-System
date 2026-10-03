@@ -25,8 +25,9 @@ const attachToken = (config: any) => {
 api.interceptors.request.use(attachToken);
 ai.interceptors.request.use(attachToken);
 
-// Expired/invalid session → back to login
+// Expired/invalid session → back to login. Store suspended by InvyoX (423) → the app shows why.
 const handleUnauthorized = (error: any) => {
+  if (error.response?.status === 423) window.dispatchEvent(new Event('invento:suspended'));
   const isSessionCheck = error.config?.url === '/auth/me';
   if (error.response?.status === 401 && localStorage.getItem('invento_token') && !isSessionCheck) {
     localStorage.removeItem('invento_token');
@@ -225,6 +226,33 @@ export const aiAPI = {
   customerInsights: () => ai.get('/ai/customer-insights'),
   seasonalDemand: () => ai.get('/ai/seasonal-demand'),
   recommendations: () => ai.get('/ai/recommendations'),
+};
+
+/** InvyoX support: chat & tickets, owner-approved Support Sessions, approvals, audit & rollback. */
+export const supportAPI = {
+  status: () => api.get('/support/status'),
+  connect: () => api.post('/support/connect'),
+  enroll: (code: string) => api.post('/support/enroll', { code }),
+  tickets: () => api.get('/support/tickets'),
+  sendMessage: (data: { body: string; ticket_id?: string; page?: string }) => api.post('/support/tickets/messages', data),
+  sessions: () => api.get('/support/sessions'),
+  startSession: (data: { scopes: string[]; duration_minutes: number; reason: string }) => api.post('/support/sessions', data),
+  revokeSession: (id: string) => api.post(`/support/sessions/${id}/revoke`),
+  commands: () => api.get('/support/commands'),
+  approve: (id: string) => api.post(`/support/commands/${id}/approve`),
+  reject: (id: string) => api.post(`/support/commands/${id}/reject`),
+  audit: () => api.get('/support/audit'),
+  rollback: (id: string) => api.post(`/support/audit/${id}/rollback`),
+  updatePreferences: (data: any) => api.put('/support/preferences', data),
+};
+
+/** Add-ons InvyoX built for this store (run in a sandbox on the store's server). */
+export const pluginsAPI = {
+  list: () => api.get('/plugins'),
+  widgets: () => api.get('/plugins/widgets'),
+  runReport: (pluginId: string, reportId: string, params: Record<string, string>) => api.post(`/plugins/${pluginId}/reports/${reportId}`, { params }),
+  setEnabled: (pluginId: string, enabled: boolean) => api.post(`/plugins/${pluginId}/enabled`, { enabled }),
+  remove: (pluginId: string) => api.delete(`/plugins/${pluginId}`),
 };
 
 export default api;

@@ -3,14 +3,14 @@ import { useSelector } from 'react-redux';
 import type { RootState } from '../../store';
 import {
   LayoutDashboard, Package, Users, Receipt, UserCog, Brain, Tag,
-  ChevronLeft, ChevronRight, BookOpen, MessageSquare, Settings, ShoppingBag, BarChart3, Coins, Wrench, ClipboardCheck
+  ChevronLeft, ChevronRight, BookOpen, MessageSquare, Settings, ShoppingBag, BarChart3, Coins, Wrench, ClipboardCheck, LifeBuoy, Puzzle
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useCan, useModules } from '../../hooks/useSettings';
 import { initialsOf } from '../../utils/business';
 
 /** `perm` / `module` hide an item the owner hasn't allowed or has switched off (Settings → Roles / Features). */
-export const navItems: { path: string; label: string; icon: any; section: string; perm?: string; module?: string }[] = [
+export const navItems: { path: string; label: string; icon: any; section: string; perm?: string; module?: string; roles?: string[] }[] = [
   { path: '/', label: 'Dashboard', icon: LayoutDashboard, section: 'main' },
   { path: '/inventory', label: 'Inventory', icon: Package, section: 'operations' },
   { path: '/customers', label: 'Customers', icon: Users, section: 'operations' },
@@ -25,7 +25,9 @@ export const navItems: { path: string; label: string; icon: any; section: string
   { path: '/messaging', label: 'Messaging', icon: MessageSquare, section: 'marketing', perm: 'messaging', module: 'messaging' },
   { path: '/staff', label: 'Staff', icon: UserCog, section: 'management', perm: 'staff_view' },
   { path: '/settings', label: 'Settings', icon: Settings, section: 'management' },
+  { path: '/support', label: 'Support', icon: LifeBuoy, section: 'management', roles: ['admin', 'manager'] },
   { path: '/analytics', label: 'AI Analytics', icon: Brain, section: 'intelligence', perm: 'reports', module: 'analytics' },
+  { path: '/addons', label: 'Add-ons', icon: Puzzle, section: 'intelligence' },
 ];
 
 export default function Sidebar() {
@@ -35,6 +37,7 @@ export default function Sidebar() {
   const store = useSelector((state: RootState) => state.settings.full);
   const can = useCan();
   const moduleOn = useModules();
+  const role = useSelector((state: RootState) => state.auth.user?.role);
   const navRef = useRef<HTMLElement>(null);
 
   // Keep the current page visible in a long menu; on phones, close the menu after choosing a page
@@ -72,6 +75,7 @@ export default function Sidebar() {
             if (item.section !== section.key) return false;
             if (item.perm && !can(item.perm)) return false;
             if (item.module && !moduleOn(item.module)) return false;
+            if (item.roles && !item.roles.includes(role || '')) return false;
             return true;
           });
           if (sectionItems.length === 0) return null;

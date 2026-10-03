@@ -1,0 +1,390 @@
+/**
+ * First milestone, end to end, over real HTTP with two separate databases:
+ * store registration → heartbeat → support chat creates ticket → console lists store and ticket →
+ * owner-approved support session → one harmless remote command → audit log → rollback,
+ * plus credential rotation, store disable and a wrong pinned key.
+ */
+import { test, before, after, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import path from 'path';
+import http from 'http';
+import express from 'express';
+import mongoose from 'mongoose';
+import { startMongo, mongodAvailable, TestMongo } from '../../test-support/mongod';
+import '../src/config/db'; // same mongoose JSON settings as production (exposes `id`)
+import Settings from '../src/models/Settings';
+import User from '../src/models/User';
+import { signToken } from '../src/middleware/auth';
+import { invalidateSettings, getSettings } from '../src/utils/settings';
+import { supportPreferencesOf } from '../src/utils/storeConfig';
+import supportRoutes from '../src/routes/support';
+import pluginRoutes from '../src/routes/plugins';
+import { configureConnector, heartbeat, getState } from '../src/support/connector';
+import { licenceGate, resetLicenceCache } from '../src/support/licence';
+import { AuditEvent, Outbox, RemoteCommand, SupportSession } from '../src/support/models';
+// The cloud is a separate deployable; tests import it directly to run both sides in one process.
+import { createCloudApp } from '../../cloud/src/app';
+
+const skip = !mongodAvailable() && 'mongod not installed';
+const cloudMongoose: typeof mongoose = require('../../cloud/node_modules/mongoose');
+const bcrypt = require('../../cloud/node_modules/bcryptjs');
+
+let mongo: TestMongo;
+let cloudConn: any;
+let cloudServer: http.Server;
+let storeServer: http.Server;
+let cloudBase = '';
+let storeBase = '';
+let ownerToken = '';
+let agentToken = '';
+let adminToken = '';
+let cloud: Awaited<ReturnType<typeof createCloudApp>>['ctx'];
+
+const json = async (url: string, method = 'GET', body?: unknown, token?: string) => {
+  const res = await fetch(url, {
+    method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) as any };
+};
+const owner = (method: string, p: string, body?: unknown) => json(`${storeBase}${p}`, method, body, ownerToken);
+const erp = async () => { resetLicenceCache(); return (await json(`${storeBase.replace('/support', '')}/inventory`, 'GET', undefined, ownerToken)).status; };
+const console_ = (method: string, p: string, body?: unknown, token = agentToken) => json(`${cloudBase}/v1/console${p}`, method, body, token);
+const prefs = async () => { invalidateSettings(); return supportPreferencesOf(await getSettings()); };
+
+describe('InvyoX support — first milestone end to end', { skip }, () => {
+  before(async () => {
+    mongo = await startMongo();
+    await mongoose.connect(mongo.uri('invento_store_e2e'));
+    cloudConn = await cloudMongoose.createConnection(mongo.uri('invyox_cloud_e2e')).asPromise();
+    const built = await createCloudApp({ conn: cloudConn, jwtSecret: 'e2e', heartbeatIntervalS: 60, activePollS: 2, requireEnrollment: false });
+    cloud = built.ctx;
+    cloudServer = built.app.listen(0);
+    cloudBase = `http://127.0.0.1:${(cloudServer.address() as any).port}`;
+
+    const hash = await bcrypt.hash('correct horse battery', 4);
+    await cloud.m.ConsoleAgent.create([
+      { email: 'asha@invyox.test', name: 'Asha', role: 'agent', password_hash: hash },
+      { email: 'root@invyox.test', name: 'Root', role: 'admin', password_hash: hash },
+    ]);
+    agentToken = (await json(`${cloudBase}/v1/console/login`, 'POST', { email: 'asha@invyox.test', password: 'correct horse battery' })).body.token;
+    adminToken = (await json(`${cloudBase}/v1/console/login`, 'POST', { email: 'root@invyox.test', password: 'correct horse battery' })).body.token;
+
+    await Settings.create({ key: 'store', setup_completed: true, business_name: 'Shree Gopal Jewellers', city: 'Burhanpur', state: 'Madhya Pradesh' });
+    const admin = await User.create({ employee_id: 'EMP-001', full_name: 'Gopal Soni', email: 'owner@store.test', password_hash: 'x', role: 'admin' });
+    ownerToken = signToken(admin);
+    const app = express();
+    app.use(express.json());
+    app.use('/api', licenceGate);
+    app.use('/api/support', supportRoutes);
+    app.use('/api/plugins', pluginRoutes);
+    app.get('/api/inventory', (_req, res) => { res.json({ items: [] }); });   // stands in for the ERP
+    storeServer = app.listen(0);
+    storeBase = `http://127.0.0.1:${(storeServer.address() as any).port}/api/support`;
+
+    // Pin the cloud's command key the way production does (INVYOX_CLOUD_PUBLIC_KEY)
+    const meta = await json(`${cloudBase}/v1/meta`);
+    configureConnector({ cloudUrl: cloudBase, pinnedPublicKey: meta.body.cloud_public_key, timeoutMs: 3000 });
+  });
+
+  after(async () => {
+    storeServer?.close();
+    cloudServer?.close();
+    await mongoose.disconnect();
+    await cloudConn?.close();
+    await mongo?.stop();
+  });
+
+  let storeId = '';
+
+  test('1. store registers and heartbeats; console lists it online with health', async () => {
+    const hb = await heartbeat();
+    assert.equal(hb.ok, true, hb.error);
+    const st = await getState();
+    assert.match(st.store_id, /^st_/);
+    storeId = st.store_id;
+
+    const status = await owner('GET', '/status');
+    assert.equal(status.body.connector.status, 'active');
+    assert.equal(status.body.connector.online, true);
+    assert.equal(status.body.connector.cloud_key_pinned_by_config, true);
+
+    const stores = await console_('GET', '/stores');
+    const listed = stores.body.stores.find((x: any) => x.store_id === storeId);
+    assert.ok(listed, 'console lists the store');
+    assert.equal(listed.online, true);
+    assert.equal(listed.business_name, 'Shree Gopal Jewellers');
+    assert.equal(listed.health.database, 'connected');
+    const detail = await console_('GET', `/stores/${storeId}`);
+    assert.equal(detail.body.devices.length, 1);
+    assert.equal(detail.body.devices[0].device_id, st.device_id);
+  });
+
+  let ticketId = '';
+
+  test('2. owner support chat creates a structured ticket the console can filter and answer', async () => {
+    const sent = await owner('POST', '/tickets/messages', { body: 'Please change how support contacts me — WhatsApp is better', page: '/settings' });
+    assert.equal(sent.status, 201, JSON.stringify(sent.body));
+    assert.equal(sent.body.queued, false);
+    ticketId = sent.body.ticket.ticket_id;
+    assert.equal(sent.body.ticket.category, 'configuration_change');
+    assert.equal(sent.body.ticket.messages[1].author.kind, 'ai');
+
+    const list = await console_('GET', '/tickets?category=configuration_change&business_type=jewellery');
+    assert.ok(list.body.tickets.some((t: any) => t.ticket_id === ticketId));
+    await console_('POST', `/tickets/${ticketId}/reply`, { body: 'Sure — please start a Support Session with "Change store configuration".' });
+
+    const mine = await owner('GET', '/tickets');
+    assert.equal(mine.body.offline, false);
+    const t = mine.body.tickets.find((x: any) => x.ticket_id === ticketId);
+    assert.equal(t.status, 'in_progress');
+    assert.equal(t.messages.at(-1).author.name, 'Asha');
+  });
+
+  let sessionId = '';
+
+  test('3. owner starts a scoped session; support joins with the one-time code', async () => {
+    const started = await owner('POST', '/sessions', { scopes: ['diagnostics', 'config.update'], duration_minutes: 30, reason: 'Change contact preference' });
+    assert.equal(started.status, 201, JSON.stringify(started.body));
+    const { code, session } = started.body;
+    assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    sessionId = session.session_id;
+    const local = await SupportSession.findOne({ session_id: sessionId }).lean();
+    assert.ok(!JSON.stringify(local).includes(code.replace('-', '')), 'the code itself is never stored');
+
+    const joined = await console_('POST', '/sessions/redeem', { code });
+    assert.equal(joined.status, 200);
+    assert.equal(joined.body.store.store_id, storeId);
+    assert.equal((await console_('POST', '/sessions/redeem', { code })).status, 404, 'single use');
+
+    await heartbeat();
+    const sessions = await owner('GET', '/sessions');
+    const s = sessions.body.sessions.find((x: any) => x.session_id === sessionId);
+    assert.equal(s.status, 'active');
+    assert.equal(s.agent_name, 'Asha');
+  });
+
+  let commandId = '';
+
+  test('4. a signed remote command changes the support preference, with audit on both sides', async () => {
+    assert.equal((await prefs()).contact_channel, 'in_app');
+    const issued = await console_('POST', '/commands', {
+      session_id: sessionId, type: 'support_preferences.update', payload: { contact_channel: 'whatsapp', contact_hours: 'evening' },
+      ticket_id: ticketId, reason: 'Owner asked for WhatsApp in the evening (ticket)',
+    });
+    assert.equal(issued.status, 201, JSON.stringify(issued.body));
+    commandId = issued.body.command.command_id;
+
+    const hb = await heartbeat();
+    assert.equal(hb.ok, true);
+    assert.equal(hb.next_s, 2, 'fast polling while support is connected');
+    const p = await prefs();
+    assert.equal(p.contact_channel, 'whatsapp');
+    assert.equal(p.contact_hours, 'evening');
+
+    const local = await RemoteCommand.findOne({ command_id: commandId });
+    assert.equal(local!.status, 'succeeded');
+    const audit = (await owner('GET', '/audit')).body.events.find((e: any) => e.command_id === commandId && e.action === 'support_preferences.update');
+    assert.equal(audit.actor.name, 'Asha');
+    assert.equal(audit.ticket_id, ticketId);
+    assert.equal(audit.old_value.contact_channel, 'in_app');
+    assert.equal(audit.new_value.contact_channel, 'whatsapp');
+    assert.equal(audit.approval_source, 'session_scope');
+
+    assert.equal(await Outbox.countDocuments(), 0, 'result delivered');
+    const cloudCmd = (await console_('GET', `/commands/${commandId}`)).body.command;
+    assert.equal(cloudCmd.status, 'succeeded');
+    assert.deepEqual(cloudCmd.result.changed.sort(), ['contact_channel', 'contact_hours']);
+    const cloudAudit = (await console_('GET', `/audit?store_id=${storeId}`)).body.events.map((e: any) => e.action);
+    for (const a of ['store.registered', 'ticket.opened', 'session.opened', 'session.redeemed', 'command.issued', 'command.succeeded']) {
+      assert.ok(cloudAudit.includes(a), `cloud audit has ${a}`);
+    }
+  });
+
+  test('5. owner can roll the change back; revoking stops support at once', async () => {
+    const audit = (await owner('GET', '/audit')).body.events.find((e: any) => e.command_id === commandId && e.action === 'support_preferences.update');
+    assert.equal((await owner('POST', `/audit/${audit.id}/rollback`)).status, 200);
+    assert.equal((await prefs()).contact_channel, 'in_app');
+
+    assert.equal((await owner('POST', `/sessions/${sessionId}/revoke`)).status, 200);
+    await heartbeat();
+    const again = await console_('POST', '/commands', { session_id: sessionId, type: 'support_preferences.update', payload: { language: 'hi' }, reason: 'x' });
+    assert.equal(again.status, 409, 'cloud knows the session was revoked');
+    assert.equal((await prefs()).language, 'en');
+  });
+
+  test('6. credential rotation is transparent; a disabled store keeps working locally', async () => {
+    assert.equal((await console_('POST', `/stores/${storeId}/rotate-credentials`, {}, adminToken)).status, 200);
+    const hb = await heartbeat();
+    assert.equal(hb.ok, true, 're-registered with the device key');
+    assert.equal((await getState()).store_id, storeId, 'same store id');
+
+    assert.equal(await erp(), 200, 'licensed store works');
+    assert.ok((await getState()).licence_required, 'holding a licence turns enforcement on');
+    await console_('POST', `/stores/${storeId}/disable`, { reason: 'Licence fee unpaid' }, adminToken);
+    const off = await heartbeat();
+    assert.equal(off.ok, false);
+    assert.equal((await getState()).status, 'disabled');
+    assert.equal(await erp(), 423, 'disabled store cannot use the software');
+    const status = await owner('GET', '/status');
+    assert.equal(status.status, 200, 'Support stays reachable');
+    assert.equal(status.body.connector.licence.suspended, true);
+    assert.match(status.body.connector.licence.message, /Licence fee unpaid/);
+
+    // Going offline must not unlock it
+    configureConnector({ cloudUrl: 'http://127.0.0.1:9', timeoutMs: 500 });
+    await heartbeat();
+    assert.equal((await getState()).status, 'disabled');
+    assert.equal(await erp(), 423);
+    const meta = await json(`${cloudBase}/v1/meta`);
+    configureConnector({ cloudUrl: cloudBase, pinnedPublicKey: meta.body.cloud_public_key, timeoutMs: 3000 });
+
+    await console_('POST', `/stores/${storeId}/enable`, {}, adminToken);
+    assert.equal((await heartbeat()).ok, true);
+    assert.equal(await erp(), 200, 're-enabled store unlocks at its next check-in');
+  });
+
+  test('7. with the wrong key pinned, even cloud-issued commands are refused', async () => {
+    const wrong = require('crypto').generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const st = await getState();
+    await mongoose.connection.collection('support_connector').updateOne({ key: 'connector' }, { $set: { cloud_public_key: wrong } });
+    configureConnector({ cloudUrl: cloudBase, pinnedPublicKey: wrong, timeoutMs: 3000 });
+
+    const started = await owner('POST', '/sessions', { scopes: ['config.update'], duration_minutes: 10 });
+    await console_('POST', '/sessions/redeem', { code: started.body.code });
+    await heartbeat();
+    await console_('POST', '/commands', { session_id: started.body.session.session_id, type: 'support_preferences.update', payload: { language: 'ta' }, reason: 'x' });
+    await heartbeat();
+    assert.equal((await prefs()).language, 'en');
+    assert.ok(await AuditEvent.exists({ action: 'command.refused', reason: /bad_signature/ }));
+    await mongoose.connection.collection('support_connector').updateOne({ key: 'connector' }, { $set: { cloud_public_key: st.cloud_public_key } });
+  });
+
+  test('8. a new install with enrollment required connects once the owner enters an activation code', async () => {
+    const meta = await json(`${cloudBase}/v1/meta`);
+    configureConnector({ cloudUrl: cloudBase, pinnedPublicKey: meta.body.cloud_public_key, timeoutMs: 3000 });
+    await mongoose.connection.collection('support_connector').deleteMany({});   // brand-new installation identity
+    cloud.requireEnrollment = true;
+    try {
+      const hb = await heartbeat();
+      assert.equal(hb.ok, false);
+      assert.equal(hb.error, 'enrollment_required');
+      const status = await owner('GET', '/status');
+      assert.equal(status.body.connector.needs_enrollment, true);
+      assert.equal(status.body.connector.status, 'unregistered');
+
+      const wrong = await owner('POST', '/enroll', { code: 'AAAA-BBBB-CCCC' });
+      assert.equal(wrong.status, 403);
+      assert.equal((await getState()).enrollment_code, '', 'a wrong code is not kept');
+
+      const issued = await console_('POST', '/enrollments', { label: 'Shree Gopal Jewellers', plan: 'starter' }, adminToken);
+      const ok = await owner('POST', '/enroll', { code: issued.body.code });
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      assert.equal(ok.body.connector.needs_enrollment, false);
+      const st = await getState();
+      assert.match(st.store_id, /^st_/);
+      assert.equal(st.enrollment_code, '', 'the code is forgotten once activated');
+      assert.equal((await console_('GET', `/stores/${st.store_id}`)).body.store.plan, 'starter');
+      assert.ok(await AuditEvent.exists({ action: 'connector.enrolled' }));
+      assert.equal((await heartbeat()).ok, true);
+    } finally {
+      cloud.requireEnrollment = false;
+    }
+  });
+
+  test('9. support requests a diagnostic report; the store redacts it and the console can read it', async () => {
+    const started = await owner('POST', '/sessions', { scopes: ['diagnostics'], duration_minutes: 15, reason: 'Printer problem' });
+    assert.equal(started.status, 201, JSON.stringify(started.body));
+    await console_('POST', '/sessions/redeem', { code: started.body.code });
+    await heartbeat();
+    const issued = await console_('POST', '/commands', { session_id: started.body.session.session_id, type: 'diagnostics.request', payload: {}, reason: 'Check print profile' });
+    assert.equal(issued.status, 201);
+    await heartbeat();
+
+    const cmd = (await console_('GET', `/commands/${issued.body.command.command_id}`)).body.command;
+    assert.equal(cmd.status, 'succeeded', JSON.stringify(cmd));
+    const report = (await console_('GET', `/diagnostics/${cmd.result.bundle_id}`)).body.diagnostic;
+    assert.equal(report.data.database.state, 'connected');
+    assert.equal(report.data.print_profile.invoice.template, 'classic');
+    assert.ok(!JSON.stringify(report.data).includes('Shree Gopal Jewellers'), 'no store identity text in the report');
+
+    const shared = (await owner('GET', '/audit')).body.events.find((e: any) => e.action === 'diagnostics.request');
+    assert.deepEqual(shared.new_value, report.data, 'the owner sees exactly what InvyoX received');
+  });
+
+  test('10. retention: undeliverable outbox items expire; tickets deleted in the cloud leave the store cache', async () => {
+    await Outbox.create({ kind: 'command.result', payload: { command_id: 'cmd_does_not_exist', status: 'succeeded' } });
+    await heartbeat();
+    const failed = await Outbox.findOne({ 'payload.command_id': 'cmd_does_not_exist' });
+    assert.equal(failed!.status, 'failed', 'the cloud refused it (404), so it is not retried');
+    const days = (failed!.purge_at!.getTime() - Date.now()) / 86_400_000;
+    assert.ok(days > 29 && days <= 30);
+    const ttl = (await Outbox.collection.indexes()).find((i: any) => i.key.purge_at === 1);
+    assert.equal(ttl?.expireAfterSeconds, 0);
+
+    const created = (await owner('POST', '/tickets/messages', { body: 'How do I export the sales register?' })).body.ticket;
+    const before = await owner('GET', '/tickets');
+    assert.ok(before.body.tickets.some((t: any) => t.ticket_id === created.ticket_id));
+    await cloud.m.SupportTicket.deleteOne({ ticket_id: created.ticket_id });   // as the TTL monitor would
+    const after = await owner('GET', '/tickets');
+    assert.equal(after.body.offline, false);
+    assert.ok(!after.body.tickets.some((t: any) => t.ticket_id === created.ticket_id), 'cache mirrors the cloud');
+  });
+
+  test('11. a store that cannot check in for longer than its lease locks, and unlocks on the next check-in', async () => {
+    assert.equal((await heartbeat()).ok, true);
+    assert.equal(await erp(), 200);
+    cloud.licenceLeaseDays = -1;   // as if the last check-in was longer ago than the lease
+    try {
+      assert.equal((await heartbeat()).ok, true);
+      assert.equal(await erp(), 423);
+      assert.equal((await owner('GET', '/status')).body.connector.licence.reason, 'licence_expired');
+    } finally {
+      cloud.licenceLeaseDays = 30;
+    }
+    assert.equal((await heartbeat()).ok, true);
+    assert.equal(await erp(), 200);
+    const lic = (await getState()).licence!;
+    const days = (new Date(lic.payload.valid_until).getTime() - Date.now()) / 86_400_000;
+    assert.ok(days > 29 && days <= 30, 'fresh 30-day lease');
+  });
+
+  test('12. InvyoX builds an add-on for this store; the owner approves it and uses it', async () => {
+    const manifest = { id: 'gold-weight', name: 'Gold weight in stock', version: '1.0.0', description: 'Requested in Support', data: ['inventory'], roles: ['admin', 'manager'], reports: [], widgets: [{ id: 'gold-grams', title: 'Gold in stock (g)', data: ['inventory'] }] };
+    const code = 'var plugin = { widgets: { "gold-grams": function (d) { var g = 0; d.inventory.forEach(function (i) { if (i.category === "gold" && !i.is_sold) g += i.net_weight; }); return { value: g, hint: d.inventory.length + " items" }; } } };';
+    assert.equal((await console_('POST', '/plugins', { manifest, code }, adminToken)).status, 201);
+
+    const started = await owner('POST', '/sessions', { scopes: ['plugins'], duration_minutes: 15 });
+    await console_('POST', '/sessions/redeem', { code: started.body.code });
+    await heartbeat();
+    const issued = await console_('POST', '/commands', { session_id: started.body.session.session_id, type: 'plugin.install', payload: { plugin_id: 'gold-weight', version: '1.0.0' }, reason: 'Owner asked for a gold-weight figure' });
+    assert.equal(issued.status, 201);
+    await heartbeat();
+
+    const waiting = (await owner('GET', '/commands')).body.commands.find((c: any) => c.command_id === issued.body.command.command_id);
+    assert.equal(waiting.status, 'awaiting_approval');
+    assert.equal(waiting.payload.add_on, 'Gold weight in stock', 'the owner sees what it is…');
+    assert.equal(waiting.payload.code, undefined, '…not the code');
+    assert.equal((await console_('GET', `/commands/${waiting.command_id}`)).body.command.status, 'awaiting_approval');
+
+    assert.equal((await owner('POST', `/commands/${waiting.command_id}/approve`)).body.outcome.status, 'succeeded');
+    await heartbeat();
+    assert.equal((await console_('GET', `/commands/${waiting.command_id}`)).body.command.status, 'succeeded');
+    assert.ok((await console_('GET', `/stores/${(await getState()).store_id}`)).body.plugins.some((p: any) => p.plugin_id === 'gold-weight'));
+
+    await mongoose.connection.collection('inventories').insertMany([
+      { item_code: 'G1', item_name: 'Chain', category: 'gold', net_weight: 10.5, is_active: true, is_sold: false },
+      { item_code: 'G2', item_name: 'Ring', category: 'gold', net_weight: 4, is_active: true, is_sold: true },
+    ]);
+    const widgets = await json(`${storeBase.replace('/support', '/plugins')}/widgets`, 'GET', undefined, ownerToken);
+    assert.equal(widgets.status, 200, JSON.stringify(widgets.body));
+    assert.equal(widgets.body.widgets[0].value, 10.5);
+  });
+
+  test('the protocol file is identical on both sides', () => {
+    const a = fs.readFileSync(path.resolve(__dirname, '../src/support/protocol.ts'), 'utf8');
+    const b = fs.readFileSync(path.resolve(__dirname, '../../cloud/src/protocol.ts'), 'utf8');
+    assert.equal(a, b, 'backend/src/support/protocol.ts and cloud/src/protocol.ts must stay identical');
+  });
+});

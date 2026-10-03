@@ -2408,3 +2408,49 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 .invoice-print.tpl-modern .inv-paytype span.on { color: #fff; border-color: #fff; }
 .invoice-print.tpl-modern .inv-hallmark { background: #fff; border-radius: 6px; padding: 3px; }
 @media print { .invoice-print table.dense th, .invoice-print table.dense td { padding: 3px 3px; } }
+
+/* ───────────── Support (InvyoX) ───────────── */
+.support-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.support-banner span { flex: 1; min-width: 200px; }
+.support-chat { display: grid; grid-template-columns: minmax(240px, 320px) 1fr; gap: 16px; align-items: start; }
+.support-ticket-list { display: flex; flex-direction: column; gap: 6px; padding: 10px; max-height: 70vh; overflow-y: auto; }
+.support-ticket { display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border-default); background: transparent; color: var(--text-primary); cursor: pointer; font: inherit; }
+.support-ticket:hover { border-color: var(--accent-primary, var(--border-hover)); }
+.support-ticket.active { background: var(--bg-tertiary, var(--bg-secondary)); border-color: var(--accent-primary, var(--border-hover)); }
+.support-ticket-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 0.8rem; color: var(--text-secondary); }
+.support-thread { display: flex; flex-direction: column; min-height: 420px; }
+.support-messages { display: flex; flex-direction: column; gap: 10px; flex: 1; overflow-y: auto; max-height: 52vh; padding-right: 4px; }
+.support-msg { max-width: 80%; padding: 10px 12px; border-radius: 12px; background: var(--bg-tertiary, var(--bg-secondary)); border: 1px solid var(--border-default); white-space: pre-wrap; }
+.support-msg.mine { align-self: flex-end; background: var(--accent-muted, var(--bg-secondary)); }
+.support-msg.pending { opacity: 0.65; border-style: dashed; }
+.support-msg-meta { font-size: 0.72rem; color: var(--text-secondary); margin-bottom: 4px; }
+.support-compose { display: flex; gap: 10px; align-items: flex-end; margin-top: 14px; }
+.support-compose textarea { flex: 1; }
+.support-session-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; align-items: start; }
+.support-scopes { display: grid; gap: 8px; }
+.support-scope { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.support-scope input { margin-top: 3px; }
+.support-code-box { text-align: center; padding: 16px; margin-bottom: 16px; border: 1px dashed var(--border-default); border-radius: 12px; }
+.support-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 2rem; letter-spacing: 0.18em; font-weight: 700; margin: 8px 0; color: var(--text-primary); }
+.support-live { padding: 12px; border: 1px solid var(--border-default); border-radius: 10px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 4px; }
+.support-row { padding: 8px 0; border-bottom: 1px solid var(--border-default); }
+.support-change { min-width: 200px; max-width: 320px; white-space: normal; }
+.data-table.support-history tbody td { white-space: normal; }
+@media (max-width: 860px) {
+  .support-chat { grid-template-columns: 1fr; }
+  .support-ticket-list { max-height: 240px; }
+  .support-msg { max-width: 92%; }
+}
+.support-enroll-input { max-width: 200px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.08em; }
+.support-report { white-space: pre-wrap; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 320px; overflow: auto; margin-top: 6px; padding: 8px; border-radius: 8px; background: var(--bg-main); }
+.support-change summary { cursor: pointer; color: var(--text-secondary); }
+
+/* ───────────── Add-ons ───────────── */
+.addon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+.addon-card { display: flex; flex-direction: column; gap: 8px; }
+.addon-card.off { opacity: 0.6; }
+.addon-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.addon-head h3 { margin: 0; }
+.addon-reports { display: flex; flex-wrap: wrap; gap: 6px; }
+.addon-owner { border-top: 1px solid var(--border-default); padding-top: 8px; margin-top: auto; }
+.addon-summary { display: flex; flex-wrap: wrap; gap: 20px; margin-top: 12px; }

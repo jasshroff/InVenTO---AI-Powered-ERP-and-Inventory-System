@@ -131,7 +131,11 @@ export interface PublicSettings {
   appearance?: Appearance;
 }
 
+/** Set when InvyoX has suspended the store or its licence lease ran out (only sign-in and Support work). */
+export interface Suspension { suspended: boolean; reason: string | null; message: string }
+
 interface SettingsState {
+  suspension: Suspension | null;
   public: PublicSettings | null;
   full: StoreSettings | null;
   hasUsers: boolean;
@@ -140,6 +144,7 @@ interface SettingsState {
 }
 
 const initialState: SettingsState = {
+  suspension: null,
   public: null,
   full: null,
   hasUsers: true,
@@ -154,8 +159,9 @@ const settingsSlice = createSlice({
     publicLoading(state) {
       if (state.status !== 'ready') state.status = 'loading';
     },
-    publicLoaded(state, action: PayloadAction<{ settings: PublicSettings; has_users: boolean; states: Record<string, string> }>) {
+    publicLoaded(state, action: PayloadAction<{ settings: PublicSettings; has_users: boolean; states: Record<string, string>; suspension?: Suspension }>) {
       state.public = action.payload.settings;
+      state.suspension = action.payload.suspension?.suspended ? action.payload.suspension : null;
       state.hasUsers = action.payload.has_users;
       state.states = action.payload.states;
       state.status = 'ready';

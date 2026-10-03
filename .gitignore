@@ -30,3 +30,6 @@ ai-service/intent/intent_report.json
 __pycache__/
 *.pyc
 
+
+# Database backups (may contain customer data)
+backups/

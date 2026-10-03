@@ -5,6 +5,8 @@
  * and partial updates keep working.
  */
 
+import { CONTACT_CHANNELS, CONTACT_HOURS, SUPPORT_LANGUAGES } from '../support/protocol';
+
 export const PAYMENT_MODE_IDS = ['cash', 'upi', 'card', 'bank_transfer', 'cheque'] as const;
 
 export const INVOICE_COLUMNS = [
@@ -111,6 +113,13 @@ export const MESSAGE_TEMPLATE_DEFAULTS = [
   { id: 'rate_update', name: 'Gold Rate Update', body: "📊 Today's rates at {store} — 22K Gold: ₹{gold_rate}/g | 24K Gold: ₹{gold24_rate}/g | Silver: ₹{silver_rate}/g. Call {phone}." },
 ];
 
+/** How the owner wants InvyoX support to reach them. Changeable remotely in an approved support session. */
+export const DEFAULT_SUPPORT_PREFERENCES = {
+  contact_channel: 'in_app' as (typeof CONTACT_CHANNELS)[number],
+  contact_hours: 'business_hours' as (typeof CONTACT_HOURS)[number],
+  language: 'en' as (typeof SUPPORT_LANGUAGES)[number],
+};
+
 // ───────────────────────────── merging ─────────────────────────────
 
 const plain = (v: any) => (v && typeof v === 'object' && typeof v.toObject === 'function' ? v.toObject() : v) || {};
@@ -130,6 +139,7 @@ export const tagFormatOf = (s: any) => {
   const f = plain(s?.tag_format);
   return { ...DEFAULT_TAG_FORMAT, ...f, fields: { ...DEFAULT_TAG_FORMAT.fields, ...(f.fields || {}) } };
 };
+export const supportPreferencesOf = (s: any): typeof DEFAULT_SUPPORT_PREFERENCES => ({ ...DEFAULT_SUPPORT_PREFERENCES, ...plain(s?.support_preferences) });
 export const appearanceOf = (s: any): typeof DEFAULT_APPEARANCE => ({ ...DEFAULT_APPEARANCE, ...plain(s?.appearance) });
 /** Permissions that existed before `known` was recorded with a saved role table. */
 const FIRST_RELEASE_PERMS = Object.keys(PERMISSIONS).filter(k => k !== 'stock_audit');
@@ -290,6 +300,27 @@ export const sanitizeAppearance = (input: any, current: any) => {
   };
 };
 
+export const sanitizeSupportPreferences = (input: any, current: any, errors: string[]) => {
+  const base = supportPreferencesOf({ support_preferences: current });
+  const p = isPlain(input) ? input : {};
+  const out = { ...base };
+  if (!isPlain(input)) errors.push('Support preferences must be an object.');
+  for (const key of Object.keys(p)) if (!(key in DEFAULT_SUPPORT_PREFERENCES)) errors.push(`Unknown support preference "${key}".`);
+  if (p.contact_channel !== undefined) {
+    if (!(CONTACT_CHANNELS as readonly string[]).includes(p.contact_channel)) errors.push(`Contact channel must be one of ${CONTACT_CHANNELS.join(', ')}.`);
+    else out.contact_channel = p.contact_channel;
+  }
+  if (p.contact_hours !== undefined) {
+    if (!(CONTACT_HOURS as readonly string[]).includes(p.contact_hours)) errors.push(`Contact hours must be one of ${CONTACT_HOURS.join(', ')}.`);
+    else out.contact_hours = p.contact_hours;
+  }
+  if (p.language !== undefined) {
+    if (!(SUPPORT_LANGUAGES as readonly string[]).includes(p.language)) errors.push(`Language must be one of ${SUPPORT_LANGUAGES.join(', ')}.`);
+    else out.language = p.language;
+  }
+  return out;
+};
+
 export const sanitizeMessageTemplates = (input: any, errors: string[]) => {
   if (!Array.isArray(input)) { errors.push('Message templates must be a list.'); return []; }
   const seen = new Set<string>();
@@ -314,6 +345,7 @@ export const storeConfig = (s: any) => ({
   tag_format: tagFormatOf(s),
   appearance: appearanceOf(s),
   message_templates: messageTemplatesOf(s),
+  support_preferences: supportPreferencesOf(s),
 });
 
 export const permissionCatalog = () => Object.entries(PERMISSIONS).map(([id, p]) => ({ id, label: p.label, group: p.group }));

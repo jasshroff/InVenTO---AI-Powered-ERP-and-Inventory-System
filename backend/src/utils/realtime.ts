@@ -13,3 +13,13 @@ export const broadcast = (req: AuthRequest, event: string, payload: Record<strin
     at: new Date().toISOString(),
   });
 };
+
+let server: any = null;
+
+/** Called once at boot so code running outside a request (e.g. the support connector) can notify screens. */
+export const setRealtimeServer = (io: any) => { server = io; };
+
+/** Broadcast a change that no signed-in user made — e.g. InvyoX support acting in an approved session. */
+export const broadcastSystem = (event: string, payload: Record<string, any> = {}) => {
+  server?.emit(event, { ...payload, at: new Date().toISOString() });
+};

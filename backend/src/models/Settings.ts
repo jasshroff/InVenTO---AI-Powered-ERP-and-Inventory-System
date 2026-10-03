@@ -88,6 +88,7 @@ export interface ISettings extends Document {
   tag_format: any;
   appearance: any;
   message_templates: any[];
+  support_preferences: any;
 }
 
 const MetalRatesSchema = new Schema<IMetalRates>({
@@ -166,6 +167,7 @@ const SettingsSchema = new Schema<ISettings>({
   tag_format: { type: Schema.Types.Mixed, default: () => ({}) },
   appearance: { type: Schema.Types.Mixed, default: () => ({}) },
   message_templates: { type: Schema.Types.Mixed, default: () => [] },
+  support_preferences: { type: Schema.Types.Mixed, default: () => ({}) },
 }, { timestamps: true, minimize: false });
 
 export default mongoose.model<ISettings>('Settings', SettingsSchema);

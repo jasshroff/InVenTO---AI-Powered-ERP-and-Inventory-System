@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InvyoX Support Console</title>
+<style>
+  :root { --bg:#f6f7f9; --panel:#fff; --text:#16181d; --muted:#5d6472; --line:#e1e4ea; --accent:#2457d6; --ok:#13804b; --warn:#a86500; --bad:#c22f2f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111317; --panel:#1a1d23; --text:#e9ecf1; --muted:#9aa2b1; --line:#2b3039; --accent:#7aa2ff; --ok:#4cc38a; --warn:#e6a23c; --bad:#ff6b6b; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:2; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; } header nav { display:flex; gap:4px; flex:1; flex-wrap:wrap; }
+  button, input, select, textarea { font:inherit; color:inherit; }
+  button { border:1px solid var(--line); background:var(--panel); padding:6px 12px; border-radius:8px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; } button.danger { color:var(--bad); }
+  button.tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+  input, select, textarea { border:1px solid var(--line); background:var(--panel); padding:6px 10px; border-radius:8px; }
+  main { padding:20px; max-width:1300px; margin:0 auto; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; overflow-x:auto; }
+  table { min-width:560px; }
+  .grid { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap:16px; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  table { width:100%; border-collapse:collapse; } th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+  tr.click { cursor:pointer; } tr.click:hover td { background:color-mix(in srgb, var(--accent) 6%, transparent); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; border:1px solid currentColor; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+  .msg { padding:8px 10px; border:1px solid var(--line); border-radius:10px; margin:6px 0; white-space:pre-wrap; }
+  .msg.owner { border-left:3px solid var(--accent); } .msg.agent { border-left:3px solid var(--ok); } .msg.ai { border-left:3px solid var(--muted); }
+  .meta { font-size:12px; color:var(--muted); }
+  code { font-family: ui-monospace, Menlo, monospace; font-size:12px; }
+  #login { max-width:360px; margin:12vh auto; } #login input { width:100%; margin:6px 0; }
+  #toast { position:fixed; bottom:20px; right:20px; padding:10px 14px; border-radius:10px; background:var(--text); color:var(--bg); display:none; max-width:420px; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<div id="login" class="panel hidden">
+  <h2>InvyoX Support Console</h2>
+  <p class="muted">Staff sign-in. Console accounts exist only in InvyoX Cloud.</p>
+  <form id="loginForm"><input id="email" type="email" placeholder="Email" autocomplete="username" required><input id="password" type="password" placeholder="Password" autocomplete="current-password" required><button class="primary" type="submit">Sign in</button></form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <h1>InvyoX Support</h1>
+    <nav>
+      <button class="tab" data-view="stores">Stores</button>
+      <button class="tab" data-view="tickets">Tickets</button>
+      <button class="tab" data-view="session">Support session</button>
+      <button class="tab" data-view="audit">Audit</button>
+      <button class="tab" data-view="plugins">Add-ons</button>
+      <button class="tab admin-only" data-view="enroll">Activation codes</button>
+    </nav>
+    <span id="who" class="muted"></span><button id="logout">Sign out</button>
+  </header>
+  <main id="view"></main>
+</div>
+<div id="toast"></div>
+
+<script>
+'use strict';
+// Every value from a store (names, messages, health) is untrusted: build DOM with textContent only.
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+};
+const $ = s => document.querySelector(s);
+const state = { token: sessionStorage.getItem('invyox_console_token'), agent: null, meta: null, view: 'stores', session: null };
+const toast = (text, bad) => { const t = $('#toast'); t.textContent = text; t.style.background = bad ? 'var(--bad)' : ''; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = 'none', 4000); };
+const when = d => d ? new Date(d).toLocaleString() : '—';
+const ago = d => { if (!d) return 'never'; const s = Math.round((Date.now() - new Date(d)) / 1000); return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`; };
+const pill = (text, cls) => h('span', { class: `pill ${cls || ''}` }, text);
+const statusCls = s => ({ active: 'ok', succeeded: 'ok', resolved: 'ok', closed: 'muted', open: 'warn', in_progress: 'warn', pending: 'warn', delivered: 'warn', queued: 'warn', awaiting_approval: 'warn', disabled: 'bad', failed: 'bad', rejected: 'bad', revoked: 'bad', urgent: 'bad', high: 'warn' }[s] || 'muted');
+
+async function api(method, path, body) {
+  const res = await fetch(`/v1/console${path}`, { method, headers: { 'Content-Type': 'application/json', ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && path !== '/login') { signOut(); throw new Error('Signed out'); }
+  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  return data;
+}
+
+function signOut() { state.token = null; sessionStorage.removeItem('invyox_console_token'); $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); }
+
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    const r = await api('POST', '/login', { email: $('#email').value, password: $('#password').value });
+    state.token = r.token; sessionStorage.setItem('invyox_console_token', r.token); boot();
+  } catch (err) { toast(err.message, true); }
+});
+$('#logout').addEventListener('click', signOut);
+document.querySelectorAll('button.tab').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
+
+async function boot() {
+  if (!state.token) return signOut();
+  try {
+    state.agent = (await api('GET', '/me')).agent;
+    state.meta = await api('GET', '/meta');
+  } catch { return signOut(); }
+  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  $('#who').textContent = `${state.agent.name} · ${state.agent.role}`;
+  document.querySelectorAll('.admin-only').forEach(el => el.classList.toggle('hidden', state.agent.role !== 'admin'));
+  show(state.view);
+}
+
+function show(view, arg) {
+  state.view = view;
+  document.querySelectorAll('button.tab').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+  const main = $('#view'); main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
+  ({ stores: viewStores, store: viewStore, tickets: viewTickets, ticket: viewTicket, diagnostic: viewDiagnostic, session: viewSession, audit: viewAudit, enroll: viewEnroll, plugins: viewPlugins })[view](main, arg)
+    .catch(err => main.replaceChildren(h('p', { class: 'bad' }, err.message)));
+}
+
+// ───────────── stores ─────────────
+async function viewStores(main) {
+  const { stores } = await api('GET', '/stores');
+  main.replaceChildren(h('div', { class: 'panel' },
+    h('h2', {}, `Connected stores (${stores.length})`),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Store', 'Type', 'Status', 'Last seen', 'App', 'Database'].map(x => h('th', {}, x)))),
+      h('tbody', {}, stores.map(s => h('tr', { class: 'click', onclick: () => show('store', s.store_id) },
+        h('td', {}, h('strong', {}, s.business_name || '(unnamed)'), h('div', { class: 'meta' }, [s.city, s.state].filter(Boolean).join(', '), ' · ', h('code', {}, s.store_id))),
+        h('td', {}, s.business_type || '—'),
+        h('td', {}, s.status === 'disabled' ? pill('disabled', 'bad') : pill(s.online ? 'online' : 'offline', s.online ? 'ok' : 'muted')),
+        h('td', {}, ago(s.last_seen_at)),
+        h('td', {}, `${s.app_version || '—'} · ${s.platform || ''}`),
+        h('td', {}, s.health?.database || '—'),
+      )))),
+  ));
+}
+
+async function viewStore(main, id) {
+  const d = await api('GET', `/stores/${encodeURIComponent(id)}`);
+  const s = d.store; const admin = state.agent.role === 'admin';
+  const act = async (path, body, msg) => { try { await api('POST', `/stores/${encodeURIComponent(id)}/${path}`, body); toast(msg); show('store', id); } catch (e) { toast(e.message, true); } };
+  main.replaceChildren(
+    h('div', { class: 'panel' },
+      h('div', { class: 'row' }, h('button', { onclick: () => show('stores') }, '← Stores')),
+      h('h2', {}, s.business_name || '(unnamed)', ' ', s.status === 'disabled' ? pill('disabled', 'bad') : pill(s.online ? 'online' : 'offline', s.online ? 'ok' : 'muted')),
+      h('div', { class: 'meta' }, h('code', {}, s.store_id), ` · ${s.business_type} · plan ${s.plan} · registered ${when(s.registered_at)} · last seen ${ago(s.last_seen_at)}`),
+      s.disabled_reason ? h('p', { class: 'bad' }, `Disabled: ${s.disabled_reason}`) : null,
+      h('h3', {}, 'Health (safe fields only)'),
+      h('table', {}, h('tbody', {}, Object.entries(s.health || {}).map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v === null || v === undefined || v === '' ? '—' : String(v)))))),
+      admin ? h('div', { class: 'row' },
+        s.status === 'disabled'
+          ? h('button', { onclick: () => act('enable', {}, 'Store enabled') }, 'Enable store')
+          : h('button', { class: 'danger', onclick: () => {
+            const reason = prompt('Disable this store? Its InVenTO software locks within minutes — only sign-in and Support keep working — until you enable it again.\n\nReason (shown to the owner):');
+            if (reason) act('disable', { reason }, 'Store disabled — it locks at its next check-in');
+          } }, 'Disable store (locks its software)'),
+        h('button', { onclick: () => confirm('Invalidate this store\'s connector token? It re-registers automatically with its device key.') && act('rotate-credentials', {}, 'Credentials rotated') }, 'Rotate connector credentials'),
+      ) : null,
+    ),
+    h('div', { class: 'grid' },
+      h('div', { class: 'panel' }, h('h3', {}, 'Devices'),
+        h('table', {}, h('tbody', {}, d.devices.map(x => h('tr', {}, h('td', {}, h('code', {}, x.device_id)), h('td', {}, `${x.platform} · ${x.app_version}`), h('td', {}, ago(x.last_seen_at))))))),
+      h('div', { class: 'panel' }, h('h3', {}, 'Tickets'),
+        h('table', {}, h('tbody', {}, d.tickets.map(t => h('tr', { class: 'click', onclick: () => show('ticket', t.ticket_id) }, h('td', {}, `#${t.number}`), h('td', {}, t.subject), h('td', {}, pill(t.status, statusCls(t.status))))))))),
+    h('div', { class: 'grid' },
+      h('div', { class: 'panel' }, h('h3', {}, 'Support sessions'),
+        h('table', {}, h('tbody', {}, d.sessions.map(x => h('tr', {}, h('td', {}, when(x.createdAt)), h('td', {}, x.scopes.join(', ')), h('td', {}, x.redeemed_by?.name || '—'), h('td', {}, pill(x.status, statusCls(x.status)))))))),
+      h('div', { class: 'panel' }, h('h3', {}, 'Remote commands'),
+        h('table', {}, h('tbody', {}, d.commands.map(c => h('tr', {}, h('td', {}, when(c.createdAt)), h('td', {}, c.type), h('td', {}, c.issued_by?.name), h('td', {}, pill(c.status, statusCls(c.status)), c.failure?.code ? h('div', { class: 'meta' }, c.failure.code) : null))))))),
+    h('div', { class: 'panel' }, h('h3', {}, 'Installed add-ons'),
+      d.plugins.length ? h('table', {}, h('tbody', {}, d.plugins.map(x => h('tr', {}, h('td', {}, h('code', {}, x.plugin_id)), h('td', {}, x.version), h('td', { class: 'meta' }, `since ${when(x.updatedAt)}`)))))
+        : h('p', { class: 'muted' }, 'None. Build one under Add-ons, then install it from a support session that includes "Install or remove add-on features".')),
+    h('div', { class: 'panel' }, h('h3', {}, 'Diagnostic reports'),
+      d.diagnostics.length ? h('table', {}, h('tbody', {}, d.diagnostics.map(x => h('tr', { class: 'click', onclick: () => show('diagnostic', x.bundle_id) },
+        h('td', {}, when(x.createdAt)), h('td', {}, x.requested_by?.name || '—'), h('td', {}, x.sections.join(', ')),
+        h('td', {}, `${Math.ceil(x.size_bytes / 1024)} KB`), h('td', { class: 'meta' }, `deleted ${when(x.expires_at)}`)))))
+        : h('p', { class: 'muted' }, 'None yet. Request one from an active support session that includes Diagnostics.')),
+  );
+}
+
+async function viewDiagnostic(main, id) {
+  const { diagnostic: x } = await api('GET', `/diagnostics/${encodeURIComponent(id)}`);
+  main.replaceChildren(h('div', { class: 'panel' },
+    h('div', { class: 'row' }, h('button', { onclick: () => show('store', x.store_id) }, '← Store')),
+    h('h2', {}, 'Diagnostic report'),
+    h('div', { class: 'meta' }, `Collected ${when(x.createdAt)} for ${x.requested_by?.name || 'support'} · redacted by the store · deleted automatically ${when(x.expires_at)}`),
+    h('pre', { style: 'white-space:pre-wrap;font:12px/1.5 ui-monospace,Menlo,monospace;background:var(--bg);padding:12px;border-radius:8px;border:1px solid var(--line)' },
+      JSON.stringify(x.data, null, 2))));
+}
+
+// ───────────── tickets ─────────────
+const ticketFilters = {};
+async function viewTickets(main) {
+  const qs = new URLSearchParams(Object.entries(ticketFilters).filter(([, v]) => v)).toString();
+  const { tickets } = await api('GET', `/tickets${qs ? `?${qs}` : ''}`);
+  const filter = (key, options) => h('select', { onchange: e => { ticketFilters[key] = e.target.value; show('tickets'); } },
+    h('option', { value: '' }, `All ${key.replace('_', ' ')}s`), options.map(o => h('option', { value: o, selected: ticketFilters[key] === o }, o.replace(/_/g, ' '))));
+  const text = (key, ph) => h('input', { placeholder: ph, value: ticketFilters[key] || '', onchange: e => { ticketFilters[key] = e.target.value.trim(); show('tickets'); } });
+  main.replaceChildren(h('div', { class: 'panel' },
+    h('h2', {}, `Tickets (${tickets.length})`),
+    h('div', { class: 'row' },
+      filter('status', ['open', 'in_progress', 'waiting_on_owner', 'resolved', 'closed']),
+      filter('category', state.meta.ticket_categories),
+      filter('severity', ['urgent', 'high', 'normal', 'low']),
+      text('business_type', 'Business type'), text('module', 'Module'), text('platform', 'Platform'), text('plan', 'Plan')),
+    h('table', {}, h('thead', {}, h('tr', {}, ['#', 'Subject', 'Store', 'Category', 'Module', 'Severity', 'Status', 'Activity'].map(x => h('th', {}, x)))),
+      h('tbody', {}, tickets.map(t => h('tr', { class: 'click', onclick: () => show('ticket', t.ticket_id) },
+        h('td', {}, t.number), h('td', {}, t.subject), h('td', {}, t.business_name || t.store_id), h('td', {}, t.category.replace(/_/g, ' ')),
+        h('td', {}, t.module), h('td', {}, pill(t.severity, statusCls(t.severity))), h('td', {}, pill(t.status, statusCls(t.status))), h('td', {}, ago(t.last_activity_at)))))),
+  ));
+}
+
+async function viewTicket(main, id) {
+  const { ticket: t } = await api('GET', `/tickets/${encodeURIComponent(id)}`);
+  const reply = h('textarea', { rows: 4, style: 'width:100%', placeholder: 'Reply to the owner…' });
+  const status = h('select', {}, ['open', 'in_progress', 'waiting_on_owner', 'resolved', 'closed'].map(s => h('option', { value: s, selected: t.status === s }, s.replace(/_/g, ' '))));
+  main.replaceChildren(h('div', { class: 'panel' },
+    h('div', { class: 'row' }, h('button', { onclick: () => show('tickets') }, '← Tickets'), h('button', { onclick: () => show('store', t.store_id) }, 'Open store')),
+    h('h2', {}, `#${t.number} ${t.subject}`),
+    h('div', { class: 'meta' }, `${t.category} · ${t.module} · ${t.severity} · ${t.business_type} · ${t.platform} · plan ${t.plan}`),
+    h('div', { class: 'meta' }, `Context: app ${t.context?.app_version || '—'}, page ${t.context?.page || '—'}`),
+    t.messages.map(m => h('div', { class: `msg ${m.author.kind}` }, h('div', { class: 'meta' }, `${m.author.kind === 'ai' ? 'InvyoX AI' : m.author.name || m.author.kind} · ${when(m.at)}`), m.body)),
+    reply,
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', onclick: async () => { if (!reply.value.trim()) return; try { await api('POST', `/tickets/${encodeURIComponent(id)}/reply`, { body: reply.value }); show('ticket', id); } catch (e) { toast(e.message, true); } } }, 'Send reply'),
+      status, h('button', { onclick: async () => { try { await api('PATCH', `/tickets/${encodeURIComponent(id)}`, { status: status.value }); toast('Status updated'); show('ticket', id); } catch (e) { toast(e.message, true); } } }, 'Update status')),
+  ));
+}
+
+// ───────────── support session ─────────────
+async function viewSession(main) {
+  const code = h('input', { placeholder: 'XXXX-XXXX', style: 'font-family:monospace;letter-spacing:.15em;text-transform:uppercase', maxlength: 9 });
+  const redeem = async () => {
+    try { const r = await api('POST', '/sessions/redeem', { code: code.value }); state.session = r.session; toast(`Joined ${r.store?.business_name || r.session.store_id}`); show('session'); }
+    catch (e) { toast(e.message, true); }
+  };
+  const { sessions } = await api('GET', '/sessions?mine=1');
+  const active = sessions.filter(s => s.status === 'active' && new Date(s.expires_at) > new Date());
+  if (state.session && !active.some(s => s.session_id === state.session.session_id)) state.session = null;
+  if (!state.session && active.length) state.session = active[0];
+
+  const kids = [h('div', { class: 'panel' },
+    h('h2', {}, 'Join a support session'),
+    h('p', { class: 'muted' }, 'Ask the owner to open Support → Support session in their app and read you the code. You only get the permissions they choose, until it expires or they end it.'),
+    h('div', { class: 'row' }, code, h('button', { class: 'primary', onclick: redeem }, 'Join')))];
+
+  if (state.session) {
+    const s = state.session;
+    const scopes = s.scopes.map(x => state.meta.scopes[x] || x);
+    const store = await api('GET', `/stores/${encodeURIComponent(s.store_id)}`);
+    const tickets = store.tickets;
+    const allowed = Object.entries(state.meta.commands).filter(([, c]) => s.scopes.includes(c.scope));
+    const can = type => allowed.some(([t]) => t === type);
+    const channel = h('select', {}, h('option', { value: '' }, '(unchanged)'), ['in_app', 'whatsapp', 'phone', 'email'].map(x => h('option', { value: x }, x)));
+    const hours = h('select', {}, h('option', { value: '' }, '(unchanged)'), ['any', 'business_hours', 'morning', 'evening'].map(x => h('option', { value: x }, x)));
+    const lang = h('select', {}, h('option', { value: '' }, '(unchanged)'), ['en', 'hi', 'gu', 'mr', 'ta', 'te', 'kn', 'bn'].map(x => h('option', { value: x }, x)));
+    const ticket = h('select', {}, h('option', { value: '' }, '(no ticket)'), tickets.map(t => h('option', { value: t.ticket_id }, `#${t.number} ${t.subject}`)));
+    const reason = h('input', { placeholder: 'Reason the owner will read (required)', style: 'flex:1;min-width:260px' });
+    const send = async () => {
+      const payload = {};
+      if (channel.value) payload.contact_channel = channel.value;
+      if (hours.value) payload.contact_hours = hours.value;
+      if (lang.value) payload.language = lang.value;
+      if (!Object.keys(payload).length) return toast('Choose something to change', true);
+      try {
+        const r = await api('POST', '/commands', { session_id: s.session_id, type: 'support_preferences.update', payload, reason: reason.value, ticket_id: ticket.value || undefined });
+        toast('Command signed and queued — the store applies it on its next check-in (a few seconds).');
+        watchCommand(r.command.command_id);
+      } catch (e) { toast(e.message, true); }
+    };
+    const packages = can('plugin.install') ? (await api('GET', '/plugins')).plugins.filter(p => p.status === 'active') : [];
+    const installed = store.plugins || [];
+    const addonSelect = h('select', {}, packages.length ? packages.map(p => h('option', { value: `${p.plugin_id}@${p.version}` }, `${p.name} ${p.version}`)) : h('option', { value: '' }, '(upload one under Add-ons)'));
+    const removeSelect = h('select', {}, installed.map(p => h('option', { value: p.plugin_id }, `${p.plugin_id} ${p.version}`)));
+    const issue = async (type, payload, fallbackReason) => {
+      try {
+        const r = await api('POST', '/commands', { session_id: s.session_id, type, payload, reason: reason.value || fallbackReason, ticket_id: ticket.value || undefined });
+        toast(type === 'plugin.install' ? 'Sent — waiting for the owner to approve in their app.' : 'Command sent.');
+        watchCommand(r.command.command_id);
+      } catch (e) { toast(e.message, true); }
+    };
+    const installAddon = () => {
+      if (!addonSelect.value) return toast('Upload an add-on first', true);
+      const [plugin_id, version] = addonSelect.value.split('@');
+      issue('plugin.install', { plugin_id, version }, 'Install the add-on the owner requested');
+    };
+    const removeAddon = () => { if (confirm('Remove this add-on from the store?')) issue('plugin.uninstall', { plugin_id: removeSelect.value }, 'Remove add-on'); };
+    const requestDiagnostics = async () => {
+      try {
+        const r = await api('POST', '/commands', { session_id: s.session_id, type: 'diagnostics.request', payload: {}, reason: reason.value || 'Diagnose the reported problem', ticket_id: ticket.value || undefined });
+        toast('Diagnostic report requested.');
+        watchCommand(r.command.command_id);
+      } catch (e) { toast(e.message, true); }
+    };
+    kids.push(h('div', { class: 'panel' },
+      h('h2', {}, `Connected to ${store.store.business_name}`, ' ', pill('active', 'ok')),
+      h('div', { class: 'meta' }, `Allowed: ${scopes.join(' · ')} · ends ${when(s.expires_at)}${s.reason ? ` · ${s.reason}` : ''}`),
+      h('div', { class: 'row' }, h('button', { onclick: async () => { await api('POST', `/sessions/${encodeURIComponent(s.session_id)}/end`); state.session = null; toast('Session ended'); show('session'); } }, 'Leave session'),
+        h('button', { onclick: () => show('store', s.store_id) }, 'Open store')),
+      allowed.length ? [
+        h('div', { class: 'row' }, 'Ticket', ticket, reason),
+        can('support_preferences.update') ? [
+          h('h3', {}, 'Update support contact preference'),
+          h('div', { class: 'row' }, 'Channel', channel, 'Hours', hours, 'Language', lang, h('button', { class: 'primary', onclick: send }, 'Send signed command')),
+        ] : null,
+        can('plugin.install') ? [
+          h('h3', {}, 'Add-ons for this store'),
+          h('p', { class: 'muted' }, 'The owner must approve every install in their app (they see the add-on\'s name and what data it reads).'),
+          h('div', { class: 'row' }, 'Install', addonSelect, h('button', { class: 'primary', onclick: installAddon }, 'Send for owner approval')),
+          installed.length ? h('div', { class: 'row' }, 'Remove', removeSelect, h('button', { class: 'danger', onclick: removeAddon }, 'Remove add-on')) : null,
+        ] : null,
+        can('diagnostics.request') ? [
+          h('h3', {}, 'Diagnostic report'),
+          h('p', { class: 'muted' }, 'The store collects app/health facts and redacted recent errors — no customer or business records. The owner can see exactly what was shared.'),
+          h('div', { class: 'row' }, h('button', { class: 'primary', onclick: requestDiagnostics }, 'Request diagnostic report')),
+        ] : null,
+        h('div', { id: 'cmdStatus', class: 'meta' }),
+      ] : h('p', { class: 'muted' }, 'The owner did not grant a scope that any available command needs.'),
+    ));
+  }
+  main.replaceChildren(...kids);
+}
+
+async function watchCommand(id) {
+  for (let i = 0; i < 30; i++) {
+    const el = document.getElementById('cmdStatus'); if (!el) return;
+    const { command } = await api('GET', `/commands/${encodeURIComponent(id)}`);
+    el.replaceChildren('Command ', h('code', {}, id), ': ', pill(command.status, statusCls(command.status)), command.failure?.code ? ` ${command.failure.code} — ${command.failure.message}` : '',
+      command.result?.bundle_id ? h('button', { style: 'margin-left:8px', onclick: () => show('diagnostic', command.result.bundle_id) }, 'View report') : null);
+    if (['succeeded', 'failed', 'rejected'].includes(command.status)) return;
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+
+// ───────────── audit ─────────────
+async function viewAudit(main) {
+  const { events } = await api('GET', '/audit');
+  const rows = events.map(e => h('tr', {},
+    h('td', {}, when(e.createdAt)),
+    h('td', {}, `${e.actor.kind}${e.actor.name ? ` · ${e.actor.name}` : ''}`),
+    h('td', {}, e.action),
+    h('td', {}, h('code', {}, e.store_id || '—')),
+    h('td', {}, h('code', {}, JSON.stringify(e.details || {})))));
+  main.replaceChildren(h('div', { class: 'panel' },
+    h('h2', {}, 'Cloud audit log'),
+    h('table', {},
+      h('thead', {}, h('tr', {}, ['When', 'Actor', 'Action', 'Store', 'Details'].map(x => h('th', {}, x)))),
+      h('tbody', {}, rows))));
+}
+
+// ───────────── activation (enrollment) codes ─────────────
+async function viewEnroll(main) {
+  const { required } = await api('GET', '/enrollments');
+  const label = h('input', { placeholder: 'Who is it for? e.g. Aurum Jewellers, Jaipur', style: 'flex:1;min-width:240px' });
+  const plan = h('select', {}, ['trial', 'starter', 'pro', 'enterprise'].map(p => h('option', { value: p }, p)));
+  const uses = h('input', { type: 'number', min: 0, max: 1000, value: 1, style: 'width:80px', title: '0 = unlimited' });
+  const days = h('input', { type: 'number', min: 1, max: 365, value: 30, style: 'width:80px' });
+  const shown = h('div');
+  const create = async () => {
+    try {
+      const r = await api('POST', '/enrollments', { label: label.value, plan: plan.value, max_uses: Number(uses.value), expires_in_days: Number(days.value) });
+      shown.replaceChildren(h('div', { class: 'msg agent' },
+        h('div', { class: 'meta' }, 'Give this code to the store owner. It is shown only once.'),
+        h('div', { style: 'font:700 24px ui-monospace,Menlo,monospace;letter-spacing:.12em;margin:6px 0' }, r.code),
+        h('div', { class: 'meta' }, 'Owner enters it in InVenTO → Support (or sets INVYOX_ENROLLMENT_CODE).')));
+      label.value = '';
+      refreshList();
+    } catch (e) { toast(e.message, true); }
+  };
+  const tbody = h('tbody');
+  const refreshList = async () => {
+    const data = await api('GET', '/enrollments');
+    tbody.replaceChildren(...data.enrollments.map(e => h('tr', {},
+      h('td', {}, e.label, h('div', { class: 'meta' }, h('code', {}, e.code_id))),
+      h('td', {}, e.plan),
+      h('td', {}, `${e.uses} / ${e.max_uses || '∞'}`),
+      h('td', {}, when(e.expires_at)),
+      h('td', {}, e.revoked ? pill('revoked', 'bad') : e.usable ? pill('usable', 'ok') : pill('used up / expired', 'muted')),
+      h('td', {}, e.usable ? h('button', { class: 'danger', onclick: async () => {
+        if (!confirm('Revoke this code? Stores already connected stay connected.')) return;
+        try { await api('POST', `/enrollments/${encodeURIComponent(e.code_id)}/revoke`); refreshList(); } catch (err) { toast(err.message, true); }
+      } }, 'Revoke') : null))));
+  };
+  main.replaceChildren(
+    h('div', { class: 'panel' },
+      h('h2', {}, 'Issue an activation code'),
+      h('p', { class: 'muted' }, required
+        ? 'New stores need one of these codes to connect. Already-connected stores never need it again.'
+        : 'Enrollment is currently NOT required on this cloud (INVYOX_REQUIRE_ENROLLMENT) — codes still set the store\'s plan.'),
+      h('div', { class: 'row' }, label, 'Plan', plan, 'Uses', uses, 'Valid days', days, h('button', { class: 'primary', onclick: create }, 'Create code')),
+      shown),
+    h('div', { class: 'panel' }, h('h2', {}, 'Codes'),
+      h('table', {}, h('thead', {}, h('tr', {}, ['For', 'Plan', 'Used', 'Expires', 'State', ''].map(x => h('th', {}, x)))), tbody)));
+  await refreshList();
+}
+
+// ───────────── add-ons (per-store features) ─────────────
+const ADDON_EXAMPLE_MANIFEST = {
+  id: 'staff-sales', name: 'Staff-wise sales', version: '1.0.0', description: 'Sales total per salesperson',
+  data: ['invoices'], roles: ['admin', 'manager'],
+  reports: [{ id: 'by-staff', title: 'Sales by staff', data: ['invoices'], params: [{ key: 'from', label: 'From', type: 'date' }, { key: 'to', label: 'To', type: 'date' }] }],
+  widgets: [{ id: 'bills-30d', title: 'Bills (30 days)', data: ['invoices'] }],
+};
+const ADDON_EXAMPLE_CODE = `// Runs in a sandbox: plain JavaScript only (no require, network, files or timers).
+// data.<dataset> holds the read-only rows the manifest asked for; return plain JSON.
+var plugin = {
+  reports: {
+    'by-staff': function (data, params) {
+      var totals = {};
+      data.invoices.forEach(function (bill) {
+        if (bill.status !== 'active') return;
+        totals[bill.billed_by] = (totals[bill.billed_by] || 0) + bill.grand_total;
+      });
+      return {
+        columns: [{ key: 'staff', label: 'Staff' }, { key: 'sales', label: 'Sales (₹)' }],
+        rows: Object.keys(totals).map(function (name) { return { staff: name, sales: Math.round(totals[name]) }; }),
+      };
+    },
+  },
+  widgets: {
+    'bills-30d': function (data) { return { value: data.invoices.length, hint: 'last 30 days' }; },
+  },
+};`;
+
+async function viewPlugins(main) {
+  const { plugins } = await api('GET', '/plugins');
+  const admin = state.agent.role === 'admin';
+  const kids = [];
+  if (admin) {
+    const manifest = h('textarea', { rows: 14, style: 'width:100%;font:12px ui-monospace,Menlo,monospace' });
+    manifest.value = JSON.stringify(ADDON_EXAMPLE_MANIFEST, null, 2);
+    const code = h('textarea', { rows: 18, style: 'width:100%;font:12px ui-monospace,Menlo,monospace' });
+    code.value = ADDON_EXAMPLE_CODE;
+    const notes = h('input', { placeholder: 'Internal note, e.g. "Aurum — ticket #12"', style: 'flex:1;min-width:240px' });
+    const upload = async () => {
+      let m;
+      try { m = JSON.parse(manifest.value); } catch { return toast('Manifest is not valid JSON', true); }
+      try { const r = await api('POST', '/plugins', { manifest: m, code: code.value, notes: notes.value }); toast(`Signed ${r.plugin.name} ${r.plugin.version}`); show('plugins'); }
+      catch (e) { toast(e.message, true); }
+    };
+    const datasets = Object.entries(state.meta.plugin_datasets || {}).map(([k, v]) => `${k}: ${v.label}${v.personal ? ' (personal)' : ''}`).join(' · ');
+    kids.push(h('div', { class: 'panel' },
+      h('h2', {}, 'Build an add-on for a store'),
+      h('p', { class: 'muted' }, 'Store-specific features without touching the main codebase. The cloud validates and signs each version; stores only run InvyoX-signed code, in a sandbox, after the owner approves. Versions are immutable — bump the version to change one.'),
+      h('div', { class: 'meta' }, `Datasets: ${datasets}`),
+      h('div', { class: 'grid' }, h('div', {}, h('h3', {}, 'Manifest (JSON)'), manifest), h('div', {}, h('h3', {}, 'Code'), code)),
+      h('div', { class: 'row' }, notes, h('button', { class: 'primary', onclick: upload }, 'Validate & sign'))));
+  }
+  kids.push(h('div', { class: 'panel' }, h('h2', {}, `Add-on versions (${plugins.length})`),
+    h('table', {}, h('thead', {}, h('tr', {}, ['Add-on', 'Version', 'Reads', 'Uploaded', 'State', ''].map(x => h('th', {}, x)))),
+      h('tbody', {}, plugins.map(p => h('tr', {},
+        h('td', {}, h('strong', {}, p.name), h('div', { class: 'meta' }, h('code', {}, p.plugin_id), p.notes ? ` · ${p.notes}` : '')),
+        h('td', {}, p.version),
+        h('td', {}, (p.manifest.data || []).join(', ')),
+        h('td', {}, `${when(p.created_at)} · ${p.created_by?.name || ''}`),
+        h('td', {}, pill(p.status, p.status === 'active' ? 'ok' : 'muted')),
+        h('td', {}, admin && p.status === 'active' ? h('button', { class: 'danger', onclick: async () => {
+          if (!confirm('Withdraw this version? It can no longer be installed (stores that have it keep it until removed).')) return;
+          try { await api('POST', `/plugins/${encodeURIComponent(p.plugin_id)}/${encodeURIComponent(p.version)}/withdraw`); show('plugins'); } catch (e) { toast(e.message, true); }
+        } }, 'Withdraw') : null)))))));
+  main.replaceChildren(...kids);
+}
+
+boot();
+</script>
+</body>
+</html>

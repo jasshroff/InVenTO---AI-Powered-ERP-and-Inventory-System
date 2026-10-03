@@ -6,9 +6,11 @@ import { AuthRequest, authenticate, authorize, signToken, publicUser, allow } fr
 import { fullSettings, getSettings, invalidateSettings, publicSettings } from '../utils/settings';
 import {
   sanitizeAppearance, sanitizeBillingRules, sanitizeInvoiceFormat, sanitizeMessageTemplates, sanitizeModules,
-  sanitizeRolePermissions, sanitizeTagFormat, billPrefix,
+  sanitizeRolePermissions, sanitizeTagFormat, sanitizeSupportPreferences, billPrefix,
 } from '../utils/storeConfig';
 import { broadcast } from '../utils/realtime';
+import { kickConnector } from '../support/connector';
+import { licenceStatus } from '../support/licence';
 import {
   INDIAN_STATES, stateCodeFor, GSTIN_RE, PAN_RE, PHONE_RE, PINCODE_RE, EMAIL_RE, IFSC_RE,
   normalizePhone, toNumber, normalizeIfsc, phoneList,
@@ -177,6 +179,7 @@ const sanitizeSettings = (body: any, requireCore: boolean, current?: any) => {
   if (body?.tag_format !== undefined) data.tag_format = sanitizeTagFormat(body.tag_format, current?.tag_format, errors);
   if (body?.appearance !== undefined) data.appearance = sanitizeAppearance(body.appearance, current?.appearance);
   if (body?.message_templates !== undefined) data.message_templates = sanitizeMessageTemplates(body.message_templates, errors);
+  if (body?.support_preferences !== undefined) data.support_preferences = sanitizeSupportPreferences(body.support_preferences, current?.support_preferences, errors);
 
   return { data, errors };
 };
@@ -186,7 +189,12 @@ router.get('/public', async (_req, res: Response): Promise<void> => {
   try {
     const settings = await getSettings();
     const hasUsers = (await User.countDocuments({ is_active: true })) > 0;
-    res.json({ settings: publicSettings(settings), has_users: hasUsers, states: INDIAN_STATES });
+    const licence = await licenceStatus();
+    res.json({
+      settings: publicSettings(settings), has_users: hasUsers, states: INDIAN_STATES,
+      // Shown before sign-in so every screen can explain a suspension
+      suspension: { suspended: licence.suspended, reason: licence.reason, message: licence.message },
+    });
   } catch (error) {
     console.error('Public settings error:', error);
     res.status(500).json({ error: 'Internal server error.' });
@@ -276,6 +284,7 @@ router.post('/setup', setupGuard, async (req: AuthRequest, res: Response): Promi
 
     const io = req.app.get('io');
     if (io) io.emit('settings_changed');
+    kickConnector(); // setup done → register with InvyoX Cloud (if this install is configured for it)
 
     res.status(201).json({ settings: fullSettings(settings!), token, user });
   } catch (error: any) {

@@ -6,6 +6,8 @@ from zoneinfo import ZoneInfo
 import os
 import threading
 
+import time
+
 import jwt
 import numpy as np
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -37,6 +39,23 @@ _client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=5000, tz_aware=True)
 db = _client.get_default_database(default="invento")
 
 
+_suspension_cache = {"at": 0.0, "suspended": False, "message": ""}
+
+
+def _store_suspended():
+    """The main API decides whether InvyoX has suspended this store (disabled, or licence lease
+    expired) and records it in support_connector; the AI service honours the same decision."""
+    now = time.monotonic()
+    if now - _suspension_cache["at"] > 10:
+        try:
+            doc = db.support_connector.find_one({"key": "connector"}, {"suspended": 1}) or {}
+            _suspension_cache["suspended"] = bool(doc.get("suspended"))
+        except Exception:
+            pass  # keep the last known state if the database blips
+        _suspension_cache["at"] = now
+    return _suspension_cache["suspended"]
+
+
 def require_user(authorization: str = Header(default="")):
     """Accept the same JWT the main API issues; like the API, the account must still be active
     and the token not revoked by a password change."""
@@ -53,6 +72,8 @@ def require_user(authorization: str = Header(default="")):
     if not account or account.get("is_active") is False or int(claims.get("tv") or 0) != int(account.get("token_version") or 0):
         raise HTTPException(status_code=401, detail="Your session has ended. Please sign in again.")
     claims["role"] = account.get("role", claims.get("role"))
+    if _store_suspended():
+        raise HTTPException(status_code=423, detail="This store's InVenTO access is suspended. Please contact InvyoX support.")
     return claims
 
 

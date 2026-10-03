@@ -28,6 +28,15 @@ import schemeRoutes from './routes/schemes';
 import orderRoutes from './routes/orders';
 import assistantRoutes from './routes/assistant';
 import auditRoutes from './routes/audits';
+import supportRoutes from './routes/support';
+import pluginRoutes from './routes/plugins';
+import { startConnector } from './support/connector';
+import { setRealtimeServer } from './utils/realtime';
+import { captureConsoleErrors } from './support/diagnostics';
+import { licenceGate, startLicenceMonitor } from './support/licence';
+
+// Keep a redacted copy of recent server errors for diagnostic reports the owner approves
+captureConsoleErrors();
 import mongoose from 'mongoose';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET, moduleOn } from './middleware/auth';
@@ -99,6 +108,10 @@ app.use('/api', (req, res, next) => {
   next();
 });
 app.set('io', io);
+setRealtimeServer(io);
+
+// A store InvyoX has disabled, or whose licence lease has run out, can only sign in and reach Support
+app.use('/api', licenceGate);
 
 // 5. Routes
 app.use('/api/auth', authRoutes);
@@ -117,6 +130,8 @@ app.use('/api/schemes', moduleOn('schemes'), schemeRoutes);
 app.use('/api/orders', moduleOn('orders'), orderRoutes);
 app.use('/api/assistant', moduleOn('assistant'), assistantRoutes);
 app.use('/api/audits', moduleOn('audit'), auditRoutes);
+app.use('/api/support', supportRoutes);
+app.use('/api/plugins', pluginRoutes);
 
 app.get('/api/health', (_req, res) => {
   const connected = mongoose.connection.readyState === 1;
@@ -172,6 +187,8 @@ const startServer = async () => {
     // Use server.listen (NOT app.listen) and bind to 0.0.0.0
     server.listen(PORT, '0.0.0.0', () => {
       console.log(`InVenTO API server listening on port ${PORT}`);
+      startConnector();
+      startLicenceMonitor();
     });
   } catch (err: any) {
     if (err.code === 'EADDRINUSE') {

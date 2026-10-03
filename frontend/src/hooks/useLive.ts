@@ -18,7 +18,7 @@ export const useLiveConnection = () => {
   const dispatch = useAppDispatch();
   const token = useSelector((s: RootState) => s.auth.token);
   const me = useSelector((s: RootState) => s.auth.user?.id);
-  const { loadFull } = useSettingsLoader();
+  const { loadFull, loadPublic } = useSettingsLoader();
 
   useEffect(() => {
     if (!token) return;
@@ -59,12 +59,22 @@ export const useLiveConnection = () => {
       const verbs: Record<string, string> = { created: 'booked', ready: 'marked ready', delivered: 'delivered', cancelled: 'cancelled' };
       if (fromOther(p) && verbs[p.action]) toast(`${who(p)} ${verbs[p.action]} ${p.order_no}${p.customer_name ? ` · ${p.customer_name}` : ''}`, { icon: '🛠️' });
     });
+    // InvyoX suspended or restored this store (or its licence lease ran out / was renewed)
+    socket.on('licence_changed', () => { loadPublic(); loadFull().catch(() => undefined); });
+    socket.on('plugins_changed', () => dispatch(bump(['plugins', 'support'])));
+    // InvyoX support acting in a session the owner approved
+    socket.on('support_changed', (p) => {
+      dispatch(bump(['support']));
+      if (p?.action === 'session_joined') toast(`${p.agent} from InvyoX support joined your support session`, { icon: '🛟' });
+      if (p?.action === 'approval_needed') toast('InvyoX support is asking for your approval — open Support', { icon: '🛟' });
+      if (p?.action === 'command' && p.status === 'succeeded') toast('InvyoX support made an approved change — see Support → History', { icon: '🛟' });
+    });
     socket.on('settings_changed', (p) => {
       loadFull().catch(() => undefined);
-      dispatch(bump(['settings', 'inventory']));
+      dispatch(bump(['settings', 'inventory', 'support']));
       if (fromOther(p) && p.action === 'rates') toast(`${who(p)} updated today's rates`, { icon: '💰' });
     });
 
     return () => { socket.disconnect(); };
-  }, [token, me, dispatch, loadFull]);
+  }, [token, me, dispatch, loadFull, loadPublic]);
 };
