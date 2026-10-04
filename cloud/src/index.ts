@@ -10,7 +10,22 @@ const start = async () => {
   const conn = await mongoose.createConnection(uri).asPromise();
   const { app } = await createCloudApp({ conn });
   const port = Number(process.env.PORT || 7001);
-  app.listen(port, '0.0.0.0', () => console.log(`InvyoX Cloud listening on port ${port} — console at /console/`));
+  const server = app.listen(port, '0.0.0.0', () => console.log(`InvyoX Cloud listening on port ${port} — console at /console/`));
+
+  // Stop cleanly on docker stop / Ctrl+C (exit 0 instead of being force-killed)
+  let stopping = false;
+  const shutdown = (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    console.log(`${signal} received — shutting down InvyoX Cloud`);
+    setTimeout(() => process.exit(0), 8000).unref();
+    server.close(async () => {
+      await conn.close().catch(() => undefined);
+      process.exit(0);
+    });
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 };
 
 start().catch(err => {

@@ -24,6 +24,13 @@ services:
     build: ./backend
     container_name: invento-backend
     restart: unless-stopped
+    init: true   # forwards docker stop signals, so the API shuts down cleanly
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5001/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     ports:
       - "5001:5001"   # frontend calls <host>:5001/api
     environment:
@@ -59,6 +66,13 @@ services:
     container_name: invyox-cloud
     profiles: ["support-cloud"]
     restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:7001/v1/meta"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     ports:
       - "127.0.0.1:7001:7001"
     environment:
@@ -101,8 +115,10 @@ services:
     volumes:
       - tls_data:/etc/invento-tls   # the shop's local CA — keep it, or phones must trust a new one
     depends_on:
-      - backend
-      - ai-service
+      backend:
+        condition: service_healthy   # the app opens only once the API answers
+      ai-service:
+        condition: service_started
 
 volumes:
   mongo_data:

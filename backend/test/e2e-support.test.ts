@@ -234,6 +234,10 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     assert.equal(await erp(), 423, 'disabled store cannot use the software');
     const status = await owner('GET', '/status');
     assert.equal(status.status, 200, 'Support stays reachable');
+    const plea = await owner('POST', '/tickets/messages', { body: 'We have paid — please restore our store' });
+    assert.equal(plea.status, 201, 'a disabled store can still message InvyoX support');
+    assert.equal(plea.body.queued, false);
+    assert.equal((await owner('GET', '/tickets')).body.offline, false, 'and read the replies');
     assert.equal(status.body.connector.licence.suspended, true);
     assert.match(status.body.connector.licence.message, /Licence fee unpaid/);
 

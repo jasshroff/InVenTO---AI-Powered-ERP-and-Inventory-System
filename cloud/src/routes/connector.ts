@@ -235,7 +235,11 @@ export default function connectorRoutes(ctx: CloudContext) {
     const token = header.startsWith('Bearer ') ? header.slice(7) : '';
     const store = token ? await m.Store.findOne({ token_hash: sha256(token) }) : null;
     if (!store) { res.status(401).json({ code: 'invalid_credentials', error: 'Connector credentials are not valid. Re-register.' }); return; }
-    if (store.status === 'disabled') { res.status(403).json({ code: 'store_disabled', error: 'This store has been disabled by InvyoX.', reason: store.disabled_reason }); return; }
+    // A disabled store can still talk to support (that is how the owner gets it restored); nothing else
+    if (store.status === 'disabled' && !req.path.startsWith('/tickets')) {
+      res.status(403).json({ code: 'store_disabled', error: 'This store has been disabled by InvyoX.', reason: store.disabled_reason });
+      return;
+    }
     req.store = store;
     next();
   });
