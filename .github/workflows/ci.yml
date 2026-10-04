@@ -1,0 +1,145 @@
+# Continuous integration — runs on every push to every branch and on every pull request.
+# The job names below are the required status checks for main (see docs/CI_CD.md).
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mongo:
+        image: mongo:7.0
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_MONGO_URI: mongodb://127.0.0.1:27017
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            backend/package-lock.json
+            cloud/package-lock.json
+      - name: Install (backend + cloud — the end-to-end tests run both sides)
+        run: |
+          npm ci --prefix backend
+          npm ci --prefix cloud
+      - name: Support protocol files are identical
+        run: cmp backend/src/support/protocol.ts cloud/src/protocol.ts
+      - name: Typecheck
+        run: npm run lint --prefix backend
+      - name: Build
+        run: npm run build --prefix backend
+      - name: Tests (unit, add-ons, end-to-end with InvyoX Cloud)
+        working-directory: backend
+        run: npm test
+
+  cloud:
+    name: Cloud
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mongo:
+        image: mongo:7.0
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_MONGO_URI: mongodb://127.0.0.1:27017
+    defaults:
+      run:
+        working-directory: cloud
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: cloud/package-lock.json
+      - run: npm ci
+      - name: Typecheck
+        run: npm run lint
+      - name: Build
+        run: npm run build
+      - name: Console script parses
+        run: node -e "const t=require('fs').readFileSync('public/index.html','utf8');new Function(t.split('<script>')[1].split('</script>')[0])"
+      - name: Tests
+        run: npm test
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Typecheck + production build
+        run: npm run build
+      - name: Lint (report only — existing debt, see docs/CI_CD.md)
+        continue-on-error: true
+        run: npx eslint . || echo "::warning title=ESLint::Lint findings exist (not blocking yet)"
+
+  ai-service:
+    name: AI service
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ai-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: ai-service/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Compile all modules
+        run: python -m compileall -q .
+
+  docker:
+    name: Docker build (${{ matrix.service }})
+    needs: [backend, cloud, frontend, ai-service]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [backend, frontend, ai-service, cloud]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build image (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          push: false
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}

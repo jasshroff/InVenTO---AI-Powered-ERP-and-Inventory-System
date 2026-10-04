@@ -33,3 +33,8 @@ __pycache__/
 
 # Database backups (may contain customer data)
 backups/
+
+# Python virtualenvs (never commit)
+env/
+.venv/
+venv/
