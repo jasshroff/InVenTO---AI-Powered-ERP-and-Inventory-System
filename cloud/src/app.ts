@@ -6,9 +6,24 @@ import { cloudModels } from './models';
 import { loadSigner } from './signing';
 import { keywordClassifier, TicketClassifier } from './classify';
 import { CloudContext } from './context';
+import { backfillSoftwareIds } from './softwareId';
 import connectorRoutes from './routes/connector';
 import consoleRoutes from './routes/console';
 import { PROTOCOL_VERSION } from './protocol';
+
+/**
+ * Bring an older database's indexes up to date before the models build theirs. Software IDs are now
+ * issued before any installation exists, so `install_id` became optional (sparse unique).
+ */
+const migrateIndexes = async (conn: Connection) => {
+  const stores = conn.db?.collection('stores');
+  if (!stores) return;
+  const indexes = await stores.indexes().catch(() => [] as any[]);
+  if (indexes.some((i: any) => i.name === 'install_id_1' && !i.sparse)) {
+    await stores.dropIndex('install_id_1');
+    console.log('Migrated stores.install_id index to sparse (Software IDs issued before setup)');
+  }
+};
 
 export interface CloudOptions {
   conn: Connection;
@@ -17,14 +32,16 @@ export interface CloudOptions {
   jwtSecret?: string;
   heartbeatIntervalS?: number;
   activePollS?: number;
-  requireEnrollment?: boolean;
+  requireSoftwareId?: boolean;
   registerLimit?: { max: number; windowMs: number };
   retention?: Partial<CloudContext['retention']>;
   licenceLeaseDays?: number;
+  softwareIdPrefix?: string;
 }
 
 /** Build the InvyoX Cloud app (connector API, console API and console UI) on a given database. */
 export const createCloudApp = async (opts: CloudOptions) => {
+  await migrateIndexes(opts.conn);
   const m = cloudModels(opts.conn);
   await Promise.all(Object.values(m).map(model => model.init()));
   const jwtSecret = opts.jwtSecret || process.env.CONSOLE_JWT_SECRET || '';
@@ -37,10 +54,9 @@ export const createCloudApp = async (opts: CloudOptions) => {
     jwtSecret: jwtSecret || crypto.randomBytes(32).toString('hex'),
     heartbeatIntervalS: opts.heartbeatIntervalS ?? Number(process.env.HEARTBEAT_INTERVAL_S || 60),
     activePollS: opts.activePollS ?? Number(process.env.ACTIVE_POLL_S || 5),
-    // On by default in production; INVYOX_REQUIRE_ENROLLMENT=true|false overrides
-    requireEnrollment: opts.requireEnrollment ?? (process.env.INVYOX_REQUIRE_ENROLLMENT
-      ? process.env.INVYOX_REQUIRE_ENROLLMENT === 'true'
-      : process.env.NODE_ENV === 'production'),
+    // Strict: a new installation must claim a Software ID issued in the console. Only for development
+    // can it be switched off (INVYOX_REQUIRE_SOFTWARE_ID=false).
+    requireSoftwareId: opts.requireSoftwareId ?? process.env.INVYOX_REQUIRE_SOFTWARE_ID !== 'false',
     registerLimit: opts.registerLimit ?? { max: Number(process.env.REGISTER_RATE_LIMIT || 30), windowMs: 15 * 60 * 1000 },
     retention: {
       diagnosticsDays: Number(process.env.DIAGNOSTIC_RETENTION_DAYS || 30),
@@ -49,8 +65,11 @@ export const createCloudApp = async (opts: CloudOptions) => {
       ...opts.retention,
     },
     licenceLeaseDays: opts.licenceLeaseDays ?? Number(process.env.LICENCE_LEASE_DAYS || 30),
+    softwareIdPrefix: (opts.softwareIdPrefix ?? process.env.SOFTWARE_ID_PREFIX ?? 'IX').toUpperCase(),
   };
-  if (!ctx.requireEnrollment) console.warn('⚠️  Enrollment codes are not required — any installation can register (INVYOX_REQUIRE_ENROLLMENT).');
+  if (!/^[A-Z]{2}$/.test(ctx.softwareIdPrefix)) throw new Error('SOFTWARE_ID_PREFIX must be exactly two letters, e.g. IX');
+  await backfillSoftwareIds(m, ctx.softwareIdPrefix);
+  if (!ctx.requireSoftwareId) console.warn('⚠️  Software IDs are not required — any installation can register (INVYOX_REQUIRE_SOFTWARE_ID=false). Development only.');
 
   const app = express();
   // Client IP (for the /register rate limit) comes from X-Forwarded-For only through trusted proxies.

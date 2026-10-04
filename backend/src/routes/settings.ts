@@ -6,11 +6,12 @@ import { AuthRequest, authenticate, authorize, signToken, publicUser, allow } fr
 import { fullSettings, getSettings, invalidateSettings, publicSettings } from '../utils/settings';
 import {
   sanitizeAppearance, sanitizeBillingRules, sanitizeInvoiceFormat, sanitizeMessageTemplates, sanitizeModules,
-  sanitizeRolePermissions, sanitizeTagFormat, sanitizeSupportPreferences, billPrefix,
+  sanitizeRolePermissions, sanitizeTagFormat, sanitizeSupportPreferences, sanitizeConsents, billPrefix,
 } from '../utils/storeConfig';
 import { broadcast } from '../utils/realtime';
-import { kickConnector } from '../support/connector';
-import { licenceStatus } from '../support/licence';
+import { CloudError, checkInNow, claimSoftwareId, kickConnector } from '../support/connector';
+import { licenceRequiredByConfig, licenceStatus } from '../support/licence';
+import { ConnectorState } from '../support/models';
 import {
   INDIAN_STATES, stateCodeFor, GSTIN_RE, PAN_RE, PHONE_RE, PINCODE_RE, EMAIL_RE, IFSC_RE,
   normalizePhone, toNumber, normalizeIfsc, phoneList,
@@ -190,13 +191,36 @@ router.get('/public', async (_req, res: Response): Promise<void> => {
     const settings = await getSettings();
     const hasUsers = (await User.countDocuments({ is_active: true })) > 0;
     const licence = await licenceStatus();
+    const connector = await ConnectorState.findOne({ key: 'connector' }).select('software_id').lean();
     res.json({
       settings: publicSettings(settings), has_users: hasUsers, states: INDIAN_STATES,
+      // Shown on the sign-in and lock screens so staff can quote it to InvyoX support
+      software_id: connector?.software_id || '',
       // Shown before sign-in so every screen can explain a suspension
       suspension: { suspended: licence.suspended, reason: licence.reason, message: licence.message },
     });
   } catch (error) {
     console.error('Public settings error:', error);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
+/**
+ * POST /api/settings/public/recheck — the lock screen's "Check again": check in with InvyoX now
+ * (e.g. right after InvyoX re-enabled the store) instead of waiting for the next scheduled check.
+ * Open before sign-in like the lock screen itself; throttled so it cannot be used to flood InvyoX.
+ */
+let lastRecheck = 0;
+router.post('/public/recheck', async (_req, res: Response): Promise<void> => {
+  try {
+    if (Date.now() - lastRecheck > 15_000) {
+      lastRecheck = Date.now();
+      await checkInNow();
+    }
+    const licence = await licenceStatus();
+    res.json({ suspension: { suspended: licence.suspended, reason: licence.reason, message: licence.message } });
+  } catch (error) {
+    console.error('Recheck error:', error);
     res.status(500).json({ error: 'Internal server error.' });
   }
 });
@@ -220,12 +244,48 @@ const setupGuard = async (req: AuthRequest, res: Response, next: NextFunction): 
   authenticate(req, res, () => authorize('admin')(req, res, next));
 };
 
+/**
+ * POST /api/settings/setup/software-id — first step of setup: claim the Software ID InvyoX issued.
+ * Nothing else in setup can be completed until this succeeds.
+ */
+router.post('/setup/software-id', setupGuard, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if ((await getSettings()).setup_completed) { res.status(409).json({ error: 'Store setup has already been completed.' }); return; }
+    res.json(await claimSoftwareId(req.body?.software_id, req.body?.pin));
+  } catch (err: any) {
+    if (err instanceof CloudError) {
+      const status = err.status === 0 ? 503 : err.status >= 400 && err.status < 500 && err.status !== 401 ? err.status : 503;
+      res.status(status).json({
+        code: err.code,
+        error: err.status === 0 && err.code === 'offline' ? "Can't reach InvyoX. Connect this computer to the internet and try again." : err.message,
+      });
+      return;
+    }
+    console.error('Software ID claim error:', err);
+    res.status(500).json({ error: 'Internal server error.' });
+  }
+});
+
 // POST /api/settings/setup — first-run business setup
 router.post('/setup', setupGuard, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const current = await getSettings();
     if (current.setup_completed) {
       res.status(409).json({ error: 'Store setup has already been completed. Use Settings to make changes.' });
+      return;
+    }
+
+    // Strict: setup completes only for an installation that claimed an InvyoX Software ID
+    // and whose owner accepted the required permissions (development: INVYOX_LICENCE_REQUIRED=false)
+    const strict = licenceRequiredByConfig();
+    const connector = await ConnectorState.findOne({ key: 'connector' }).lean();
+    if (strict && !(connector?.store_id && connector?.software_id)) {
+      res.status(400).json({ code: 'software_id_required', error: 'Enter the Software ID from InvyoX first (step 1 of setup).' });
+      return;
+    }
+    const consents = sanitizeConsents(req.body?.consents, {});
+    if (strict && !(consents.cloud_connection && consents.licence_terms)) {
+      res.status(400).json({ code: 'consent_required', error: 'Please accept the required permissions (InvyoX connection and licence terms) to continue.' });
       return;
     }
 
@@ -275,9 +335,11 @@ router.post('/setup', setupGuard, async (req: AuthRequest, res: Response): Promi
       user = publicUser(created);
     }
 
+    consents.accepted_at = new Date().toISOString();
+    consents.accepted_by = String(req.user?.email || admin.email || '').toLowerCase().trim();
     const settings = await Settings.findOneAndUpdate(
       { key: 'store' },
-      { $set: { ...data, business_type: 'jewellery', setup_completed: true } },
+      { $set: { ...data, consents, business_type: 'jewellery', setup_completed: true } },
       { new: true, upsert: true },
     );
     invalidateSettings();

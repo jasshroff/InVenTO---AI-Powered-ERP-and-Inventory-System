@@ -1,7 +1,9 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { CloudContext, purgeAfter } from '../context';
+import bcrypt from 'bcryptjs';
+import { assignSoftwareId, PIN_MAX_FAILURES } from '../softwareId';
 import { issueLicence, newId, newToken, normalizeCode, sha256, verifyStoreProof } from '../signing';
-import { SCOPE_IDS, isScope } from '../protocol';
+import { SCOPE_IDS, isScope, normalizeSoftwareId, SOFTWARE_ID_RE } from '../protocol';
 import { nextNumber } from '../models';
 
 /**
@@ -12,6 +14,8 @@ import { nextNumber } from '../models';
 export interface StoreRequest extends Request { store?: any }
 
 const PROOF_WINDOW_MS = 5 * 60 * 1000;
+// bcrypt of a random value, compared against when no Software ID matches (constant-time claims)
+const DUMMY_PIN_HASH = bcrypt.hashSync(String(Math.random()), 10);
 const MAX_SESSION_MS = 4 * 60 * 60 * 1000;
 
 const s = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
@@ -45,9 +49,11 @@ export const safeContext = (c: unknown) => {
   };
 };
 
+/** Profile fields the store sent; empty ones are dropped so they never wipe what InvyoX entered when issuing the ID. */
 const safeProfile = (p: unknown) => {
   const x = isPlain(p) ? p : {};
-  return { business_name: s(x.business_name, 120), business_type: s(x.business_type, 40), city: s(x.city, 60), state: s(x.state, 60) };
+  const all = { business_name: s(x.business_name, 120), business_type: s(x.business_type, 40), city: s(x.city, 60), state: s(x.state, 60) };
+  return Object.fromEntries(Object.entries(all).filter(([, v]) => v)) as Partial<typeof all>;
 };
 
 /** What a store (owner) sees of its own ticket. */
@@ -67,7 +73,7 @@ export default function connectorRoutes(ctx: CloudContext) {
   const router = Router();
 
   const audit = (store_id: string, action: string, details: Record<string, any> = {}, extra: Record<string, any> = {}) =>
-    m.CloudAudit.create({ actor: { kind: 'store', id: store_id }, action, store_id, details, ...extra, purge_at: purgeAfter(ctx.retention.auditDays) });
+    m.CloudAudit.create({ actor: { kind: 'store', id: store_id || undefined }, action, store_id: store_id || undefined, details, ...extra, purge_at: purgeAfter(ctx.retention.auditDays) });
 
   /**
    * Register (or re-register) a store. The store proves it holds the private key for `public_key`
@@ -103,6 +109,16 @@ export default function connectorRoutes(ctx: CloudContext) {
       { $inc: { uses: 1 }, $set: { last_used_at: new Date() } },
       { new: true },
     );
+  };
+
+  // Wrong Software IDs are limited per IP: IDs are short (made to be read out), so guessing must be slow
+  const claimFailures = new Map<string, number[]>();
+  const CLAIM_MAX_FAILURES = 10;
+  const CLAIM_WINDOW_MS = 60 * 60 * 1000;
+  const claimBlocked = (ip: string) => (claimFailures.get(ip) || []).filter(t => Date.now() - t < CLAIM_WINDOW_MS).length >= CLAIM_MAX_FAILURES;
+  const claimFailed = (ip: string) => {
+    claimFailures.set(ip, [...(claimFailures.get(ip) || []).filter(t => Date.now() - t < CLAIM_WINDOW_MS), Date.now()]);
+    if (claimFailures.size > 10_000) claimFailures.clear();
   };
 
   router.post('/register', registerRateLimit, async (req: Request, res: Response) => {
@@ -142,35 +158,74 @@ export default function connectorRoutes(ctx: CloudContext) {
       await store.save();
       await audit(store.store_id, 'store.reregistered');
     } else {
-      // A new installation needs an activation code issued by InvyoX (when enrollment is required)
-      let enrollment: any = null;
-      if (ctx.requireEnrollment || b.enrollment_code) {
-        enrollment = await useEnrollmentCode(b.enrollment_code);
-        if (!enrollment && ctx.requireEnrollment) {
-          const code = b.enrollment_code ? 'invalid_enrollment' : 'enrollment_required';
-          res.status(403).json({
-            code,
-            error: code === 'invalid_enrollment'
-              ? 'That InvyoX activation code is wrong, already used or expired.'
-              : 'Enter the InvyoX activation code you received to connect this store.',
-          });
+      // A new installation must claim a Software ID that InvyoX issued in the console
+      const sid = normalizeSoftwareId(b.software_id);
+      if (!sid && ctx.requireSoftwareId) {
+        res.status(403).json({ code: 'software_id_required', error: 'Enter the Software ID you received from InvyoX to set up this store.' });
+        return;
+      }
+      if (sid) {
+        const ip = req.ip || 'unknown';
+        if (claimBlocked(ip)) {
+          res.status(429).json({ code: 'rate_limited', error: 'Too many wrong Software IDs. Wait an hour, then check the ID with InvyoX.' });
           return;
         }
+        // The Software ID and its 6-digit PIN must match an issued, unclaimed, unexpired, unlocked ID
+        const pin = String(b.software_pin ?? '').trim();
+        const candidate = SOFTWARE_ID_RE.test(sid) && /^\d{6}$/.test(pin)
+          ? await m.Store.findOne({
+            software_id: sid, status: 'issued', install_id: { $exists: false }, claim_expires_at: { $gt: now },
+            pin_hash: { $exists: true }, pin_failures: { $lt: PIN_MAX_FAILURES },
+          })
+          : null;
+        // Always spend the same bcrypt time, so response time does not reveal whether the ID exists
+        const pinOk = await bcrypt.compare(pin || '000000', candidate?.pin_hash || DUMMY_PIN_HASH);
+        const claimed = candidate && pinOk
+          ? await m.Store.findOneAndUpdate(
+            { _id: candidate._id, status: 'issued', install_id: { $exists: false } },
+            {
+              $set: {
+                install_id, public_key, token_hash: sha256(token), token_issued_at: now, registered_at: now, claimed_at: now, status: 'active',
+                ...profile, app_version: s(device.app_version, 40), platform: s(device.platform, 40),
+              },
+              $unset: { pin_hash: 1 },   // the PIN is single-use
+            },
+            { new: true },
+          )
+          : null;
+        if (candidate && !pinOk) {
+          const after = await m.Store.findOneAndUpdate({ _id: candidate._id }, { $inc: { pin_failures: 1 } }, { new: true });
+          if ((after?.pin_failures || 0) >= PIN_MAX_FAILURES) await audit(candidate.store_id, 'software_id.pin_locked', { software_id: sid });
+        }
+        if (!claimed) {
+          claimFailed(ip);
+          await audit('', 'software_id.claim_failed', { software_id: sid });
+          // One message for unknown, expired, used, locked IDs and wrong PINs, so nothing can be probed
+          res.status(403).json({ code: 'invalid_software_id', error: "That Software ID and PIN don't match, or the ID has expired or is already in use. Please check them with InvyoX." });
+          return;
+        }
+        store = claimed;
+        await audit(store.store_id, 'software_id.claimed', { software_id: sid, platform: store.platform });
+      } else {
+        // Development only (INVYOX_REQUIRE_SOFTWARE_ID=false): register without an issued ID
+        store = await m.Store.create({
+          store_id: newId('st'), install_id, public_key, token_hash: sha256(token), token_issued_at: now,
+          registered_at: now, ...profile, app_version: s(device.app_version, 40), platform: s(device.platform, 40),
+        });
+        await audit(store.store_id, 'store.registered', profile);
       }
-      store = await m.Store.create({
-        store_id: newId('st'), install_id, public_key, token_hash: sha256(token), token_issued_at: now,
-        registered_at: now, ...profile, app_version: s(device.app_version, 40), platform: s(device.platform, 40),
-        plan: enrollment?.plan || 'trial', enrolled_with: enrollment?.code_id || '',
-      });
-      await audit(store.store_id, 'store.registered', { ...profile, enrollment: enrollment?.code_id || null });
     }
+    const software_id = await assignSoftwareId(m, store, ctx.softwareIdPrefix);
     res.json({
       store_id: store.store_id,
+      software_id,
       connector_token: token,
       cloud_public_key: ctx.signer.publicKeyPem,
       heartbeat_interval_s: ctx.heartbeatIntervalS,
       support: { scopes: SCOPE_IDS },
       licence: issueLicence(ctx.signer, store, ctx.licenceLeaseDays),
+      // What InvyoX entered when issuing the ID — setup pre-fills the store name from it
+      issued_for: { business_name: store.business_name, city: store.city, state: store.state, plan: store.plan },
     });
   });
 
@@ -183,6 +238,25 @@ export default function connectorRoutes(ctx: CloudContext) {
     if (store.status === 'disabled') { res.status(403).json({ code: 'store_disabled', error: 'This store has been disabled by InvyoX.', reason: store.disabled_reason }); return; }
     req.store = store;
     next();
+  });
+
+  /**
+   * An already-connected store applies a new activation code from its owner (e.g. a plan upgrade).
+   * The code is consumed and its plan becomes the store's plan; a fresh licence carries the new plan.
+   */
+  router.post('/enrollment', async (req: StoreRequest, res: Response) => {
+    const store = req.store;
+    const e = await useEnrollmentCode(req.body?.enrollment_code);
+    if (!e) {
+      await audit(store.store_id, 'store.enrollment_failed');
+      res.status(403).json({ code: 'invalid_enrollment', error: 'That InvyoX activation code is wrong, already used or expired.' });
+      return;
+    }
+    const previous = store.plan;
+    store.set({ plan: e.plan, enrolled_with: e.code_id });
+    await store.save();
+    await audit(store.store_id, 'store.plan_changed', { from: previous, to: e.plan, enrollment: e.code_id });
+    res.json({ plan: store.plan, licence: issueLicence(ctx.signer, store, ctx.licenceLeaseDays) });
   });
 
   /** Health + presence. The reply carries anything waiting for the store (commands, session changes). */
@@ -220,6 +294,7 @@ export default function connectorRoutes(ctx: CloudContext) {
     const activeSession = await m.SupportSession.exists({ store_id: store.store_id, status: 'active', expires_at: { $gt: now } });
     res.json({
       server_time: now.toISOString(),
+      software_id: await assignSoftwareId(m, store, ctx.softwareIdPrefix),
       // Poll quickly while someone from support is connected, so commands arrive in seconds
       next_heartbeat_s: activeSession ? ctx.activePollS : ctx.heartbeatIntervalS,
       commands: pending.map(c => ({ envelope: c.envelope, signature: c.signature })),

@@ -120,6 +120,23 @@ export const DEFAULT_SUPPORT_PREFERENCES = {
   language: 'en' as (typeof SUPPORT_LANGUAGES)[number],
 };
 
+/**
+ * What the owner agreed to in setup. cloud_connection and licence_terms are required to use InVenTO;
+ * diagnostics and addons are the owner's choice and are enforced on every InvyoX command.
+ * Device permissions (camera, microphone) are granted per device by the browser; setup records the result.
+ */
+export const DEFAULT_CONSENTS = {
+  cloud_connection: false,
+  licence_terms: false,
+  diagnostics: true,
+  addons: true,
+  camera: 'skipped' as 'granted' | 'denied' | 'unavailable' | 'skipped',
+  microphone: 'skipped' as 'granted' | 'denied' | 'unavailable' | 'skipped',
+  accepted_at: null as string | null,
+  accepted_by: '',
+};
+const DEVICE_STATES = ['granted', 'denied', 'unavailable', 'skipped'] as const;
+
 // ───────────────────────────── merging ─────────────────────────────
 
 const plain = (v: any) => (v && typeof v === 'object' && typeof v.toObject === 'function' ? v.toObject() : v) || {};
@@ -139,6 +156,8 @@ export const tagFormatOf = (s: any) => {
   const f = plain(s?.tag_format);
   return { ...DEFAULT_TAG_FORMAT, ...f, fields: { ...DEFAULT_TAG_FORMAT.fields, ...(f.fields || {}) } };
 };
+/** Older installs (set up before consents existed) keep diagnostics and add-ons allowed. */
+export const consentsOf = (s: any): typeof DEFAULT_CONSENTS => ({ ...DEFAULT_CONSENTS, ...plain(s?.consents) });
 export const supportPreferencesOf = (s: any): typeof DEFAULT_SUPPORT_PREFERENCES => ({ ...DEFAULT_SUPPORT_PREFERENCES, ...plain(s?.support_preferences) });
 export const appearanceOf = (s: any): typeof DEFAULT_APPEARANCE => ({ ...DEFAULT_APPEARANCE, ...plain(s?.appearance) });
 /** Permissions that existed before `known` was recorded with a saved role table. */
@@ -321,6 +340,15 @@ export const sanitizeSupportPreferences = (input: any, current: any, errors: str
   return out;
 };
 
+export const sanitizeConsents = (input: any, current: any) => {
+  const base = consentsOf({ consents: current });
+  const c = isPlain(input) ? input : {};
+  const out = { ...base };
+  for (const k of ['cloud_connection', 'licence_terms', 'diagnostics', 'addons'] as const) if (k in c) out[k] = bool(c[k]);
+  for (const k of ['camera', 'microphone'] as const) if (k in c) out[k] = oneOf(c[k], DEVICE_STATES, base[k]);
+  return out;
+};
+
 export const sanitizeMessageTemplates = (input: any, errors: string[]) => {
   if (!Array.isArray(input)) { errors.push('Message templates must be a list.'); return []; }
   const seen = new Set<string>();
@@ -346,6 +374,7 @@ export const storeConfig = (s: any) => ({
   appearance: appearanceOf(s),
   message_templates: messageTemplatesOf(s),
   support_preferences: supportPreferencesOf(s),
+  consents: consentsOf(s),
 });
 
 export const permissionCatalog = () => Object.entries(PERMISSIONS).map(([id, p]) => ({ id, label: p.label, group: p.group }));

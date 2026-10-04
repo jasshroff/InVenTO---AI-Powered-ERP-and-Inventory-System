@@ -10,14 +10,16 @@ export interface CloudContext {
   jwtSecret: string;
   heartbeatIntervalS: number;
   activePollS: number;
-  /** New installations must present a valid enrollment code to register. */
-  requireEnrollment: boolean;
+  /** New installations must claim a Software ID issued in the console (strict by default). */
+  requireSoftwareId: boolean;
   /** Per-IP limit on /v1/connector/register. */
   registerLimit: { max: number; windowMs: number };
   /** How long data is kept, in days (enforced with MongoDB TTL indexes). */
   retention: { diagnosticsDays: number; ticketDays: number; auditDays: number };
   /** Days a licence stays valid without a check-in. */
   licenceLeaseDays: number;
+  /** The two fixed letters at the start of every Software ID. */
+  softwareIdPrefix: string;
 }
 
 const DAY_MS = 86_400_000;

@@ -4,13 +4,14 @@ import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
   Gem, Store, Pill, UtensilsCrossed, Check, ArrowLeft, ArrowRight, Rocket, Building2, MapPin,
-  Sparkles, Landmark, ShieldCheck, LogOut,
+  Sparkles, Landmark, ShieldCheck, LogOut, KeyRound, Camera, Mic, CheckCircle2,
 } from 'lucide-react';
 import type { RootState } from '../store';
 import { useAppDispatch } from '../store';
 import { settingsAPI, apiError } from '../services/api';
 import { loginSuccess, logout } from '../store/slices/authSlice';
 import { fullLoaded } from '../store/slices/settingsSlice';
+import { useSettingsLoader } from '../hooks/useSettings';
 import {
   AddressTaxSection, BusinessSection, Field, InvoiceBankSection, JewellerySection,
 } from '../components/StoreForm';
@@ -26,9 +27,11 @@ const EDITIONS = [
   { id: 'restaurant', name: 'InVenTO for Restaurants', icon: UtensilsCrossed, available: false, blurb: 'Tables, KOTs and recipes.' },
 ];
 
-type StepId = 'edition' | Section | 'admin' | 'review';
+type StepId = 'activate' | 'edition' | Section | 'permissions' | 'admin' | 'review';
 
 const STEP_META: Record<StepId, { title: string; subtitle: string; icon: any }> = {
+  activate: { title: 'Software ID', subtitle: 'Enter the Software ID and PIN you received from InvyoX. Setup continues once they are verified.', icon: KeyRound },
+  permissions: { title: 'Permissions', subtitle: 'Everything InVenTO needs is asked here, once.', icon: ShieldCheck },
   edition: { title: 'Choose your edition', subtitle: 'InVenTO tailors itself to the kind of business you run.', icon: Sparkles },
   business: { title: 'Your store', subtitle: 'How your business appears on invoices, tags and messages.', icon: Building2 },
   address: { title: 'Address & tax', subtitle: 'Needed for GST-compliant tax invoices.', icon: MapPin },
@@ -37,6 +40,8 @@ const STEP_META: Record<StepId, { title: string; subtitle: string; icon: any }> 
   admin: { title: 'Admin account', subtitle: 'The owner login with full access. You can add staff later.', icon: ShieldCheck },
   review: { title: 'Review & launch', subtitle: 'Check everything looks right — you can change it any time in Settings.', icon: Rocket },
 };
+
+type DeviceState = 'granted' | 'denied' | 'unavailable' | 'skipped';
 
 const defaultTerms = (city: string) => [
   'Goods once sold will not be taken back or exchanged without the original invoice.',
@@ -49,11 +54,12 @@ const defaultTerms = (city: string) => [
 export default function SetupWizard() {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
-  const { hasUsers, states } = useSelector((s: RootState) => s.settings);
+  const { hasUsers, states, softwareId: claimedId } = useSelector((s: RootState) => s.settings);
   const user = useSelector((s: RootState) => s.auth.user);
+  const { loadPublic } = useSettingsLoader();
 
   const needsAdmin = !hasUsers;
-  const steps: StepId[] = ['edition', 'business', 'address', 'jewellery', 'invoice', ...(needsAdmin ? ['admin' as const] : []), 'review'];
+  const steps: StepId[] = ['activate', 'edition', 'business', 'address', 'jewellery', 'invoice', 'permissions', ...(needsAdmin ? ['admin' as const] : []), 'review'];
 
   const [stepIdx, setStepIdx] = useState(0);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -61,6 +67,17 @@ export default function SetupWizard() {
   const [prefixTouched, setPrefixTouched] = useState(false);
   const [termsTouched, setTermsTouched] = useState(false);
   const [admin, setAdmin] = useState({ full_name: '', email: '', phone: '', password: '', confirm: '' });
+  // Software ID: already claimed (page reloaded mid-setup) or entered now
+  const [softwareId, setSoftwareId] = useState(claimedId || '');
+  const [pin, setPin] = useState('');
+  const [verifiedId, setVerifiedId] = useState(claimedId || '');
+  const [issuedFor, setIssuedFor] = useState<{ business_name?: string; city?: string; plan?: string } | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState('');
+  const [consents, setConsents] = useState({
+    cloud_connection: false, licence_terms: false, diagnostics: true, addons: true,
+    camera: 'skipped' as DeviceState, microphone: 'skipped' as DeviceState,
+  });
   const [form, setForm] = useState<StoreFormState>({
     business_type: '',
     business_name: '', legal_name: '', owner_name: '', tagline: '', logo: '',
@@ -106,7 +123,50 @@ export default function SetupWizard() {
     return e;
   };
 
+  const verifySoftwareId = async () => {
+    setVerifying(true);
+    setVerifyError('');
+    try {
+      const res = await settingsAPI.claimSoftwareId(softwareId, pin);
+      setVerifiedId(res.data.software_id);
+      loadPublic();   // the store is now activated: clear the "not activated" state
+      const issued = res.data.issued_for;
+      if (issued) {
+        setIssuedFor(issued);
+        // Pre-fill what InvyoX entered when issuing the ID (still editable)
+        if (issued.business_name && !form.business_name) set('business_name', issued.business_name);
+        if (issued.city && !form.city) set('city', issued.city);
+      }
+      setErrors({});
+      toast.success(`Software ID ${res.data.software_id} verified`);
+    } catch (err) {
+      // Shown under the button (not only as a toast) so the reason stays visible
+      const reached = Boolean((err as { response?: unknown })?.response);
+      setVerifyError(reached
+        ? apiError(err, 'Could not verify the Software ID.')
+        : "This screen can't reach the InVenTO server on this computer. Make sure InVenTO is running, then press Verify again.");
+    } finally { setVerifying(false); }
+  };
+
+  /** Ask the browser for a device permission now, so staff aren't interrupted later. */
+  const askDevice = async (kind: 'camera' | 'microphone') => {
+    if (!navigator.mediaDevices?.getUserMedia) { setConsents(c => ({ ...c, [kind]: 'unavailable' })); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(kind === 'camera' ? { video: true } : { audio: true });
+      stream.getTracks().forEach(t => t.stop());
+      setConsents(c => ({ ...c, [kind]: 'granted' }));
+    } catch (err) {
+      setConsents(c => ({ ...c, [kind]: (err as DOMException)?.name === 'NotFoundError' ? 'unavailable' : 'denied' }));
+    }
+  };
+
   const validateStep = (id: StepId): FormErrors => {
+    if (id === 'activate') return verifiedId ? {} : { software_id: 'Enter and verify the Software ID from InvyoX to continue' };
+    if (id === 'permissions') {
+      if (!consents.cloud_connection) return { cloud_connection: 'Allow the connection to InvyoX to continue' };
+      if (!consents.licence_terms) return { licence_terms: 'Accept the licence terms to continue' };
+      return {};
+    }
     if (id === 'edition') return form.business_type ? {} : { business_type: 'Choose an edition to continue' };
     if (id === 'admin') return validateAdmin();
     if (id === 'review') return {};
@@ -140,9 +200,11 @@ export default function SetupWizard() {
     try {
       const payload: any = { ...toPayload(form), business_type: form.business_type };
       if (needsAdmin) payload.admin = { full_name: admin.full_name, email: admin.email, phone: admin.phone, password: admin.password };
+      payload.consents = consents;
       const res = await settingsAPI.setup(payload);
       if (res.data.token) dispatch(loginSuccess({ user: res.data.user, token: res.data.token }));
       dispatch(fullLoaded(res.data.settings));
+      await loadPublic();   // fresh licence state before the app opens
       toast.success(`${res.data.settings.business_name} is ready!`);
       navigate('/', { replace: true });
     } catch (err) {
@@ -193,6 +255,77 @@ export default function SetupWizard() {
           </div>
 
           <div className="setup-body">
+            {step === 'activate' && (
+              <div className="setup-activate">
+                {verifiedId ? (
+                  <div className="setup-verified">
+                    <CheckCircle2 size={28} />
+                    <div>
+                      <div className="software-id" style={{ fontSize: '1.4rem' }}>{verifiedId}</div>
+                      <div className="field-hint">Verified with InvyoX{issuedFor?.business_name ? ` — issued for ${issuedFor.business_name}${issuedFor.city ? `, ${issuedFor.city}` : ''}` : ''}. This computer is now linked to this Software ID.</div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="form-grid-12">
+                      <Field label="Software ID" required span={7} error={errors.software_id}>
+                        <input className="form-input setup-sid-input" value={softwareId} maxLength={9} placeholder="IX48213" autoFocus autoComplete="off" spellCheck={false}
+                          onChange={e => setSoftwareId(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
+                      </Field>
+                      <Field label="PIN" required span={5}>
+                        <input className="form-input setup-sid-input setup-pin-input" value={pin} maxLength={6} placeholder="••••••" inputMode="numeric" autoComplete="one-time-code"
+                          onChange={e => setPin(e.target.value.replace(/\D/g, ''))}
+                          onKeyDown={e => { if (e.key === 'Enter' && softwareId.length === 7 && pin.length === 6) verifySoftwareId(); }} />
+                      </Field>
+                    </div>
+                    <button className="btn btn-primary" disabled={verifying || softwareId.length !== 7 || pin.length !== 6} onClick={verifySoftwareId}>
+                      <KeyRound size={16} /> {verifying ? 'Checking with InvyoX…' : 'Verify Software ID'}
+                    </button>
+                    {verifyError && <div className="alert-banner warning" style={{ marginTop: 12 }} role="alert">{verifyError}</div>}
+                    <p className="field-hint" style={{ marginTop: 12 }}>
+                      The Software ID is 2 letters and 5 digits; the PIN is 6 digits and works once. Don't have them? Contact InvyoX — they issue them for your store. This computer needs an internet connection for this step.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+
+            {step === 'permissions' && (
+              <div className="setup-permissions">
+                <h3>Required to use InVenTO</h3>
+                <label className={`perm-row ${errors.cloud_connection ? 'error' : ''}`}>
+                  <input type="checkbox" checked={consents.cloud_connection} onChange={e => setConsents({ ...consents, cloud_connection: e.target.checked })} />
+                  <span><strong>Connect this store to InvyoX</strong> for licence checks, updates and support. InVenTO sends app health only (version, database status) — never your customers, stock, bills or money.</span>
+                </label>
+                <label className={`perm-row ${errors.licence_terms ? 'error' : ''}`}>
+                  <input type="checkbox" checked={consents.licence_terms} onChange={e => setConsents({ ...consents, licence_terms: e.target.checked })} />
+                  <span><strong>Licence terms.</strong> InVenTO checks its licence with InvyoX automatically. If it cannot check in for 30 days, or InvyoX suspends the licence, InVenTO locks until it is restored — sign-in and Support stay available.</span>
+                </label>
+
+                <h3>Your choice <span className="field-hint">(change any time in Support → Licence & activation)</span></h3>
+                <label className="perm-row">
+                  <input type="checkbox" checked={consents.diagnostics} onChange={e => setConsents({ ...consents, diagnostics: e.target.checked })} />
+                  <span><strong>Diagnostic reports.</strong> During a support session you start, InvyoX may collect a report about the software (versions, health, errors with personal details removed).</span>
+                </label>
+                <label className="perm-row">
+                  <input type="checkbox" checked={consents.addons} onChange={e => setConsents({ ...consents, addons: e.target.checked })} />
+                  <span><strong>Add-ons.</strong> InvyoX may offer features built for your store. You still approve each one before it is installed.</span>
+                </label>
+
+                <h3>This device</h3>
+                {([['camera', Camera, 'Camera', 'Scan barcodes and tags with the camera'], ['microphone', Mic, 'Microphone', 'Ask the voice assistant questions (it listens only while you hold the mic button)']] as const).map(([kind, Icon, label, why]) => (
+                  <div key={kind} className="perm-row">
+                    <Icon size={18} />
+                    <span style={{ flex: 1 }}><strong>{label}</strong> — {why}</span>
+                    {consents[kind] === 'granted'
+                      ? <span className="badge badge-success">Allowed</span>
+                      : <button type="button" className="btn btn-secondary btn-sm" onClick={() => askDevice(kind)}>{consents[kind] === 'denied' ? 'Blocked — try again' : consents[kind] === 'unavailable' ? 'Not available' : 'Allow'}</button>}
+                  </div>
+                ))}
+                <p className="field-hint">The browser asks once per device. Other counters and phones will be asked the first time they use the camera or microphone.</p>
+              </div>
+            )}
+
             {step === 'edition' && (
               <div className="edition-grid">
                 {EDITIONS.map(ed => (
@@ -265,6 +398,7 @@ export default function SetupWizard() {
                 </div>
 
                 <dl className="review-list">
+                  <dt>Software ID</dt><dd className="software-id">{verifiedId}</dd>
                   <dt>Edition</dt><dd>InVenTO for Jewellery Store</dd>
                   <dt>Sells</dt><dd>{(form.categories || []).map((c: string) => CATEGORY_LABELS[c]).join(', ')}</dd>
                   <dt>GST</dt><dd>{form.gst_rate}% · {form.state}{form.gstin ? '' : ' · no GSTIN yet'}</dd>

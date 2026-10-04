@@ -262,8 +262,13 @@ describe('store support connector', { skip }, () => {
 
     test('each rule decides correctly', () => {
       assert.equal(evaluate(state()).suspended, false);
-      assert.equal(evaluate(null).suspended, false, 'never-connected installs are not locked by default');
-      assert.equal(evaluate(state({ licence_required: false, licence: undefined })).suspended, false);
+      assert.equal(evaluate(null).reason, 'not_activated', 'strict by default: no Software ID claimed, no use');
+      assert.equal(evaluate(state({ licence_required: false, licence: undefined })).reason, 'licence_invalid', 'strict even before the latch');
+      process.env.INVYOX_LICENCE_REQUIRED = 'false';   // development switch only
+      try {
+        assert.equal(evaluate(null).suspended, false);
+        assert.equal(evaluate(state({ licence_required: false, licence: undefined })).suspended, false);
+      } finally { delete process.env.INVYOX_LICENCE_REQUIRED; }
 
       const disabled = evaluate(state({ status: 'disabled', licence_required: false, disabled_reason: 'Licence fee unpaid' }));
       assert.equal(disabled.reason, 'disabled', 'a disable from InvyoX always applies');
@@ -279,8 +284,16 @@ describe('store support connector', { skip }, () => {
       assert.equal(evaluate(state({ licence: undefined })).reason, 'licence_invalid');
       assert.equal(evaluate(state({ clock_high_water: new Date(Date.now() + 3 * 86_400_000) })).reason, 'clock', 'clock set back');
 
-      process.env.INVYOX_LICENCE_REQUIRED = 'true';
-      try { assert.equal(evaluate(null).reason, 'not_activated'); } finally { delete process.env.INVYOX_LICENCE_REQUIRED; }
+    });
+
+    test("the owner's choices are enforced: switched-off diagnostics / add-ons are refused and can't be granted", async () => {
+      await Settings.updateOne({ key: 'store' }, { $set: { consents: { cloud_connection: true, licence_terms: true, diagnostics: false, addons: true } } });
+      invalidateSettings();
+      await openSession(['diagnostics', 'config.update']);
+      const refused = await deliver(envelope({ type: 'diagnostics.request' as any, payload: {} }));
+      assert.equal(refused.failure?.code, 'out_of_scope');
+      assert.match(refused.failure!.message, /switched off/);
+      assert.equal((await deliver(envelope())).status, 'succeeded', 'other approved scopes still work');
     });
 
     test('the gate blocks the ERP but leaves sign-in and Support open', async () => {

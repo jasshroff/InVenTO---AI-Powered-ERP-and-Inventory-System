@@ -4,11 +4,11 @@ import mongoose from 'mongoose';
 import { getSettings } from '../utils/settings';
 import { modulesOf } from '../utils/storeConfig';
 import { broadcastSystem } from '../utils/realtime';
-import { SCOPE_IDS, isScope } from './protocol';
+import { SCOPE_IDS, SOFTWARE_ID_RE, isScope, normalizeSoftwareId } from './protocol';
 import { hashCode, keyFingerprint, newDeviceKeys, newSupportCode, seal, signWithDeviceKey, unseal } from './crypto';
 import { AuditEvent, ConnectorState, FAILED_OUTBOX_RETENTION_DAYS, IConnectorState, Outbox, SupportSession, TicketCache } from './models';
 import { enqueue, pendingCount } from './outbox';
-import { receiveCommand } from './commands';
+import { receiveCommand, refusedScopes } from './commands';
 import '../plugins/handlers';   // add-on install/uninstall commands
 import { licenceStatus, licenceValidFor, refreshLicence } from './licence';
 
@@ -30,7 +30,6 @@ export interface ConnectorOptions {
   pinnedPublicKey: string;
   appVersion: string;
   timeoutMs: number;
-  enrollmentCode: string;
 }
 
 let opts: ConnectorOptions = {
@@ -38,7 +37,6 @@ let opts: ConnectorOptions = {
   pinnedPublicKey: '',
   appVersion: APP_VERSION,
   timeoutMs: 8000,
-  enrollmentCode: '',
 };
 
 const fromEnv = (): ConnectorOptions => ({
@@ -46,7 +44,6 @@ const fromEnv = (): ConnectorOptions => ({
   pinnedPublicKey: (process.env.INVYOX_CLOUD_PUBLIC_KEY || '').replace(/\\n/g, '\n').trim(),
   appVersion: APP_VERSION,
   timeoutMs: 8000,
-  enrollmentCode: (process.env.INVYOX_ENROLLMENT_CODE || '').trim(),
 });
 
 export const configureConnector = (o: Partial<ConnectorOptions> = {}) => { opts = { ...fromEnv(), ...o }; };
@@ -109,12 +106,16 @@ const acceptLicence = async (licence: any) => {
   await setState({ licence, licence_required: true, disabled_reason: '' });
 };
 
-const ENROLLMENT_ERRORS = ['enrollment_required', 'invalid_enrollment'];
+const SOFTWARE_ID_ERRORS = ['software_id_required', 'invalid_software_id'];
 
-/** Register (or re-register) with InvyoX Cloud, proving identity with the device key. Idempotent. */
-export const register = async (): Promise<IConnectorState> => {
+/**
+ * Register (or re-register) with InvyoX Cloud, proving identity with the device key. Idempotent.
+ * A new installation must claim the Software ID InvyoX issued (`softwareId`, entered during setup);
+ * the stored ID is never re-sent, so an installation InvyoX cut off cannot silently re-claim it.
+ */
+const registerWith = async (claim: { softwareId?: string; pin?: string; duringSetup?: boolean } = {}) => {
   const settings = await getSettings();
-  if (!settings.setup_completed) throw new CloudError(0, 'setup_incomplete', 'Finish store setup before connecting to InvyoX.');
+  if (!settings.setup_completed && !claim.duringSetup) throw new CloudError(0, 'setup_incomplete', 'Finish store setup before connecting to InvyoX.');
   const st = await getState();
   const timestamp = Date.now();
   let data: any;
@@ -126,11 +127,12 @@ export const register = async (): Promise<IConnectorState> => {
       proof: signWithDeviceKey(unseal(st.device_private_key), `register:${st.install_id}:${timestamp}`),
       profile: { business_name: settings.business_name, business_type: settings.business_type, city: settings.city, state: settings.state },
       device: { device_id: st.device_id, platform: platform(), app_version: opts.appVersion },
-      enrollment_code: unseal(st.enrollment_code) || opts.enrollmentCode || undefined,
+      software_id: claim.softwareId || undefined,
+      software_pin: claim.pin || undefined,   // the 6-digit PIN issued with the Software ID (single-use)
     });
   } catch (err: any) {
     if (err instanceof CloudError && err.code === 'store_disabled') await markDisabled(err);
-    if (err instanceof CloudError && ENROLLMENT_ERRORS.includes(err.code)) {
+    if (err instanceof CloudError && SOFTWARE_ID_ERRORS.includes(err.code)) {
       await setState({ status: 'unregistered', last_error: err.message, last_error_code: err.code });
     }
     throw err;
@@ -145,6 +147,7 @@ export const register = async (): Promise<IConnectorState> => {
 
   await setState({
     store_id: data.store_id,
+    ...(SOFTWARE_ID_RE.test(String(data.software_id)) ? { software_id: data.software_id } : {}),
     connector_token: seal(data.connector_token),
     cloud_url: opts.cloudUrl,
     cloud_public_key: cloudKey,
@@ -152,12 +155,13 @@ export const register = async (): Promise<IConnectorState> => {
     registered_at: st.registered_at || new Date(),
     last_error: '',
     last_error_code: '',
-    enrollment_code: '',   // activated: the code is not needed again (re-registration uses the device key)
   });
   await acceptLicence(data.licence);
   await refreshLicence();
-  return (await ConnectorState.findOne({ key: 'connector' }))!;
+  return { state: (await ConnectorState.findOne({ key: 'connector' }))!, data };
 };
+
+export const register = async (): Promise<IConnectorState> => (await registerWith()).state;
 
 const ensureRegistered = async () => {
   const st = await getState();
@@ -269,7 +273,10 @@ export const heartbeat = async (): Promise<HeartbeatResult> => {
       profile: { business_name: settings.business_name, business_type: settings.business_type, city: settings.city, state: settings.state },
     });
     st = (await ConnectorState.findOne({ key: 'connector' }))!;   // may have re-registered
-    await setState({ status: 'active', last_heartbeat_at: new Date(), missed_heartbeats: 0, last_error: '', last_error_code: '' });
+    await setState({
+      status: 'active', last_heartbeat_at: new Date(), missed_heartbeats: 0, last_error: '', last_error_code: '',
+      ...(SOFTWARE_ID_RE.test(String(data.software_id)) ? { software_id: data.software_id } : {}),
+    });
     await acceptLicence(data.licence);
     await refreshLicence();
     await applySessionUpdates(data.sessions);
@@ -281,7 +288,7 @@ export const heartbeat = async (): Promise<HeartbeatResult> => {
   } catch (err: any) {
     const code = err instanceof CloudError ? err.code : 'error';
     const disabled = code === 'store_disabled';
-    const needsCode = ENROLLMENT_ERRORS.includes(code);
+    const needsCode = SOFTWARE_ID_ERRORS.includes(code);
     const missed = st.missed_heartbeats + 1;
     // "Disabled" sticks until InvyoX itself answers otherwise — going offline must not unlock a store
     const stillDisabled = st.status === 'disabled' && !needsCode;
@@ -333,6 +340,14 @@ export const startConnector = () => {
   console.log(`InvyoX support connector → ${opts.cloudUrl}`);
 };
 
+/** Check in right now and wait for the result (lock screen "Check again"). */
+export const checkInNow = async () => {
+  if (!connectorEnabled() || running) return;
+  running = true;
+  let next = 60;
+  try { next = (await heartbeat()).next_s; } finally { running = false; schedule(next); }
+};
+
 /** Run a cycle now (after setup, or when the owner presses "Connect"). */
 export const kickConnector = () => { if (!stopped) schedule(0); };
 
@@ -363,7 +378,10 @@ export const connectorStatus = async () => {
     last_heartbeat_at: st.last_heartbeat_at,
     missed_heartbeats: st.missed_heartbeats,
     last_error: st.last_error,
-    needs_enrollment: connectorEnabled() && !st.store_id && ENROLLMENT_ERRORS.includes(st.last_error_code),
+    needs_software_id: connectorEnabled() && !st.store_id,
+    activated: Boolean(st.store_id),
+    software_id: st.software_id || '',
+    plan: st.licence?.payload?.plan || '',
     licence: await licenceStatus(),
     cloud_key_fingerprint: keyFingerprint(st.cloud_public_key),
     cloud_key_pinned_by_config: Boolean(opts.pinnedPublicKey),
@@ -374,21 +392,49 @@ export const connectorStatus = async () => {
 
 type Owner = { id: string; full_name: string; role: string };
 
-/** Owner enters the InvyoX activation code; registration is attempted right away. */
-export const enroll = async (owner: Owner, code: unknown) => {
-  const clean = String(code ?? '').trim().slice(0, 40);
-  if (!/[A-Za-z0-9]{4}/.test(clean)) throw new CloudError(400, 'invalid_enrollment', 'Enter the activation code from InvyoX.');
-  if (!connectorEnabled()) throw new CloudError(400, 'not_configured', 'This installation is not set up to connect to InvyoX Cloud.');
-  await getState();
-  await setState({ enrollment_code: seal(clean) });
-  try {
-    await register();
-  } catch (err) {
-    await setState({ enrollment_code: '' });   // a wrong code is not kept
-    throw err;
+/**
+ * Claim the Software ID InvyoX issued for this store (first step of setup, or later from Support for
+ * an older install). Fails unless InvyoX issued it, it is unclaimed and still within its setup window.
+ */
+export const claimSoftwareId = async (input: unknown, pinInput: unknown, actor?: { kind: 'owner'; id: string; name: string }) => {
+  const software_id = normalizeSoftwareId(input);
+  const pin = String(pinInput ?? '').replace(/\s/g, '');
+  if (!SOFTWARE_ID_RE.test(software_id)) throw new CloudError(400, 'invalid_software_id', 'A Software ID is 2 letters and 5 digits, e.g. IX48213.');
+  if (!/^\d{6}$/.test(pin)) throw new CloudError(400, 'invalid_pin', 'Enter the 6-digit PIN that came with your Software ID.');
+  if (!connectorEnabled()) throw new CloudError(400, 'not_configured', "This copy of InVenTO isn't set up to connect to InvyoX (INVYOX_CLOUD_URL). Please contact InvyoX.");
+  const st = await getState();
+  if (st.store_id && st.software_id === software_id) {
+    return { software_id, issued_for: null as any };   // already claimed by this installation
   }
-  await AuditEvent.create({ actor: { kind: 'owner', id: owner.id, name: owner.full_name }, action: 'connector.enrolled', target: 'support_connector', approval_source: 'owner' });
+  if (st.store_id) throw new CloudError(409, 'already_activated', `This installation is already activated as ${st.software_id || 'another store'}.`);
+  const { data } = await registerWith({ softwareId: software_id, pin, duringSetup: true });
+  await AuditEvent.create({
+    actor: actor || { kind: 'owner', name: 'Store setup' }, action: 'connector.software_id_claimed', target: 'support_connector',
+    new_value: { software_id }, approval_source: 'owner',
+  });
   kickConnector();
+  return { software_id, issued_for: data.issued_for || null };
+};
+
+/**
+ * Owner enters a code in Support → Licence & activation. Not activated yet: it is the Software ID (+ PIN).
+ * Already activated: it is an InvyoX plan code (e.g. an upgrade) and a fresh licence follows.
+ */
+export const enroll = async (owner: Owner, code: unknown, pin?: unknown) => {
+  const clean = String(code ?? '').trim().slice(0, 40);
+  if (!/[A-Za-z0-9]{4}/.test(clean)) throw new CloudError(400, 'invalid_enrollment', 'Enter the code from InvyoX.');
+  if (!connectorEnabled()) throw new CloudError(400, 'not_configured', 'This installation is not set up to connect to InvyoX Cloud.');
+  const st = await getState();
+  const actor = { kind: 'owner' as const, id: owner.id, name: owner.full_name };
+  if (!(st.store_id && st.connector_token && st.cloud_url === opts.cloudUrl)) {
+    await claimSoftwareId(clean, pin, actor);
+    return connectorStatus();
+  }
+  const before = st.licence?.payload?.plan || '';
+  const data = await authed('POST', '/v1/connector/enrollment', { enrollment_code: clean });
+  await acceptLicence(data.licence);
+  await refreshLicence();
+  await AuditEvent.create({ actor, action: 'connector.code_applied', target: 'support_connector', old_value: { plan: before }, new_value: { plan: data.plan }, approval_source: 'owner' });
   return connectorStatus();
 };
 const ownerActor = (u: Owner) => ({ kind: 'owner' as const, id: u.id, name: u.full_name });
@@ -400,6 +446,8 @@ const ownerActor = (u: Owner) => ({ kind: 'owner' as const, id: u.id, name: u.fu
 export const startSession = async (owner: Owner, input: { scopes: unknown; duration_minutes?: unknown; reason?: unknown }) => {
   const scopes = Array.isArray(input.scopes) ? [...new Set(input.scopes)].filter(isScope) : [];
   if (!scopes.length) throw new CloudError(400, 'invalid_scopes', `Choose what support may do: ${SCOPE_IDS.join(', ')}.`);
+  const off = (await refusedScopes()).filter(s => scopes.includes(s));
+  if (off.length) throw new CloudError(400, 'scope_switched_off', `You switched off "${off.join(', ')}" in Licence & activation. Turn it on there first.`);
   const minutes = Number(input.duration_minutes ?? 30);
   if (!Number.isInteger(minutes) || minutes < 5 || minutes > 240) throw new CloudError(400, 'invalid_duration', 'A session can last 5 minutes to 4 hours.');
   const reason = String(input.reason ?? '').trim().slice(0, 300);

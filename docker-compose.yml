@@ -44,8 +44,8 @@ services:
       INVYOX_CLOUD_URL: ${INVYOX_CLOUD_URL:-}
       INVYOX_CLOUD_PUBLIC_KEY: ${INVYOX_CLOUD_PUBLIC_KEY:-}
       CONNECTOR_SECRET_KEY: ${CONNECTOR_SECRET_KEY:-}
-      INVYOX_ENROLLMENT_CODE: ${INVYOX_ENROLLMENT_CODE:-}
-      INVYOX_LICENCE_REQUIRED: ${INVYOX_LICENCE_REQUIRED:-false}
+      # Strict: setup needs an InvyoX Software ID and the store needs a valid licence (false = development only)
+      INVYOX_LICENCE_REQUIRED: ${INVYOX_LICENCE_REQUIRED:-true}
     depends_on:
       mongodb:
         condition: service_healthy
@@ -67,8 +67,9 @@ services:
       NODE_ENV: development   # production requires INVYOX_SIGNING_PRIVATE_KEY and CONSOLE_JWT_SECRET
       CONSOLE_JWT_SECRET: ${CONSOLE_JWT_SECRET:-}
       INVYOX_SIGNING_PRIVATE_KEY: ${INVYOX_SIGNING_PRIVATE_KEY:-}
-      INVYOX_REQUIRE_ENROLLMENT: ${INVYOX_REQUIRE_ENROLLMENT:-false}
+      INVYOX_REQUIRE_SOFTWARE_ID: ${INVYOX_REQUIRE_SOFTWARE_ID:-true}
       LICENCE_LEASE_DAYS: ${LICENCE_LEASE_DAYS:-30}
+      SOFTWARE_ID_PREFIX: ${SOFTWARE_ID_PREFIX:-IX}
     depends_on:
       mongodb:
         condition: service_healthy

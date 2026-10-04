@@ -5,6 +5,8 @@ import { CloudContext, purgeAfter } from '../context';
 import { newEnrollmentCode, newId, newToken, normalizeCode, sha256 } from '../signing';
 import vm from 'vm';
 import crypto from 'crypto';
+import { normalizeSoftwareId } from '../protocol';
+import { assignSoftwareId, issuePin, PIN_MAX_FAILURES } from '../softwareId';
 import { COMMAND_CATALOG, CommandEnvelope, PLUGIN_CODE_MAX_BYTES, PLUGIN_DATASETS, PLUGIN_KIND, PROTOCOL_VERSION, SUPPORT_SCOPES, isCommandType, validatePluginManifest } from '../protocol';
 import { TICKET_CATEGORIES } from '../classify';
 import { sessionUpdate } from './connector';
@@ -84,24 +86,102 @@ export default function consoleRoutes(ctx: CloudContext) {
   // ───────────── stores ─────────────
 
   const storeView = (st: any) => ({
-    store_id: st.store_id, business_name: st.business_name, business_type: st.business_type, city: st.city, state: st.state,
+    store_id: st.store_id, software_id: st.software_id || '', business_name: st.business_name, business_type: st.business_type, city: st.city, state: st.state,
     plan: st.plan, status: st.status, disabled_reason: st.disabled_reason, app_version: st.app_version, platform: st.platform,
     registered_at: st.registered_at, last_seen_at: st.last_seen_at, health: st.health,
+    issued_by: st.issued_by, issued_at: st.issued_at, claim_expires_at: st.claim_expires_at, claimed_at: st.claimed_at, issue_notes: st.issue_notes,
+    // Issued but not set up yet; past its window it can no longer be claimed
+    waiting_for_setup: st.status === 'issued',
+    has_pin: Boolean(st.pin_hash),
+    pin_locked: st.status === 'issued' && (st.pin_failures || 0) >= PIN_MAX_FAILURES,
+    setup_window_expired: st.status === 'issued' && Boolean(st.claim_expires_at && new Date(st.claim_expires_at).getTime() <= Date.now()),
     // Offline after three missed heartbeats
-    online: Boolean(st.last_seen_at && Date.now() - new Date(st.last_seen_at).getTime() < ctx.heartbeatIntervalS * 3000),
+    online: st.status !== 'issued' && Boolean(st.last_seen_at && Date.now() - new Date(st.last_seen_at).getTime() < ctx.heartbeatIntervalS * 3000),
+  });
+
+  // ───────────── issuing Software IDs ─────────────
+
+  /**
+   * Issue a Software ID for a store that is about to install InVenTO. The team gives the ID to the
+   * owner, who must enter it as the first step of setup; it can be claimed by one installation only.
+   */
+  router.post('/software-ids', adminOnly, async (req: AgentRequest, res: Response) => {
+    const b = req.body || {};
+    const business_name = s(b.business_name, 120);
+    const days = b.setup_within_days === undefined ? 30 : Number(b.setup_within_days);
+    if (!business_name) { res.status(400).json({ error: 'Enter the store name the ID is for.' }); return; }
+    if (!Number.isInteger(days) || days < 1 || days > 90) { res.status(400).json({ error: 'Setup must happen within 1 to 90 days.' }); return; }
+    const st = await m.Store.create({
+      store_id: newId('st'), status: 'issued', business_name, city: s(b.city, 60), state: s(b.state, 60),
+      business_type: s(b.business_type, 40) || 'jewellery', plan: s(b.plan, 40) || 'trial', issue_notes: s(b.notes, 300),
+      issued_by: { kind: 'agent', id: req.agent!.id, name: req.agent!.name }, issued_at: new Date(),
+      claim_expires_at: new Date(Date.now() + days * 86_400_000),
+    });
+    await assignSoftwareId(m, st, ctx.softwareIdPrefix);
+    const pin = await issuePin(m, st);
+    await audit(req.agent!, 'software_id.issued', { store_id: st.store_id, details: { software_id: st.software_id, business_name, plan: st.plan, days } });
+    // The PIN is returned this once; only its hash is stored
+    res.status(201).json({ store: storeView((await m.Store.findById(st._id))!), pin });
+  });
+
+  /** New setup PIN for an ID that is waiting for setup (owner lost it, or it locked after wrong tries). */
+  router.post('/stores/:id/reset-pin', adminOnly, async (req: AgentRequest, res: Response) => {
+    const st = await m.Store.findOne({ store_id: String(req.params.id), status: 'issued' });
+    if (!st) { res.status(409).json({ error: 'Only a Software ID that is waiting for setup has a PIN.' }); return; }
+    const pin = await issuePin(m, st);
+    await audit(req.agent!, 'software_id.pin_reset', { store_id: st.store_id, details: { software_id: st.software_id } });
+    res.json({ store: storeView((await m.Store.findById(st._id))!), pin });
+  });
+
+  /** Withdraw an issued ID that was never set up (frees it; nothing else references it). */
+  router.post('/stores/:id/cancel-issue', adminOnly, async (req: AgentRequest, res: Response) => {
+    const st = await m.Store.findOneAndDelete({ store_id: String(req.params.id), status: 'issued', install_id: { $exists: false } });
+    if (!st) { res.status(409).json({ error: 'Only a Software ID that has not been set up yet can be cancelled.' }); return; }
+    await audit(req.agent!, 'software_id.cancelled', { details: { software_id: st.software_id, business_name: st.business_name } });
+    res.json({ ok: true });
+  });
+
+  /**
+   * Let the owner run setup again with the same Software ID — on a new computer after a reinstall, or
+   * after the setup window ran out. The previous installation is cut off (its credentials stop working).
+   */
+  router.post('/stores/:id/reopen-setup', adminOnly, async (req: AgentRequest, res: Response) => {
+    const days = req.body?.setup_within_days === undefined ? 7 : Number(req.body.setup_within_days);
+    if (!Number.isInteger(days) || days < 1 || days > 90) { res.status(400).json({ error: 'Setup must happen within 1 to 90 days.' }); return; }
+    const st = await m.Store.findOne({ store_id: String(req.params.id) });
+    if (!st) { res.status(404).json({ error: 'Store not found.' }); return; }
+    if (st.status === 'disabled') { res.status(409).json({ error: 'Enable the store first.' }); return; }
+    const wasInstalled = Boolean(st.install_id);
+    await m.Store.updateOne({ _id: st._id }, {
+      $set: { status: 'issued', claim_expires_at: new Date(Date.now() + days * 86_400_000) },
+      $unset: { install_id: 1, public_key: 1, token_hash: 1 },
+    });
+    const pin = await issuePin(m, st);   // a fresh PIN for the new setup
+    await audit(req.agent!, 'software_id.setup_reopened', { store_id: st.store_id, details: { software_id: st.software_id, previous_installation_cut_off: wasInstalled, days } });
+    res.json({ store: storeView((await m.Store.findById(st._id))!), pin });
   });
 
   router.get('/stores', async (req: AgentRequest, res: Response) => {
     const f: any = {};
     if (req.query.status) f.status = s(req.query.status, 20);
     if (req.query.business_type) f.business_type = s(req.query.business_type, 40);
-    if (req.query.q) f.business_name = { $regex: s(req.query.q, 60).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
+    if (req.query.q) {
+      // One box: a Software ID (any case/spacing, full or first characters) or part of the store name
+      const q = s(req.query.q, 60);
+      const sid = normalizeSoftwareId(q);
+      f.$or = [
+        { business_name: { $regex: q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } },
+        ...(sid.length >= 2 ? [{ software_id: { $regex: `^${sid}` } }] : []),
+      ];
+    }
     const stores = await m.Store.find(f).sort({ last_seen_at: -1 }).limit(200);
     res.json({ stores: stores.map(storeView) });
   });
 
   router.get('/stores/:id', async (req: AgentRequest, res: Response) => {
-    const st = await m.Store.findOne({ store_id: String(req.params.id) });
+    // Accepts the internal store id or the Software ID (e.g. /stores/IX48213)
+    const id = String(req.params.id);
+    const st = await m.Store.findOne({ $or: [{ store_id: id }, { software_id: normalizeSoftwareId(id) }] });
     if (!st) { res.status(404).json({ error: 'Store not found.' }); return; }
     const [devices, sessions, commands, tickets, diagnostics, plugins] = await Promise.all([
       m.StoreDevice.find({ store_id: st.store_id }).sort({ last_seen_at: -1 }),
@@ -117,14 +197,14 @@ export default function consoleRoutes(ctx: CloudContext) {
   router.post('/stores/:id/disable', adminOnly, async (req: AgentRequest, res: Response) => {
     const reason = s(req.body?.reason, 300);
     if (!reason) { res.status(400).json({ error: 'Give a reason — the store owner will see that the store was disabled.' }); return; }
-    const st = await m.Store.findOneAndUpdate({ store_id: String(req.params.id) }, { $set: { status: 'disabled', disabled_reason: reason } }, { new: true });
+    const st = await m.Store.findOneAndUpdate({ store_id: String(req.params.id), status: { $ne: 'issued' } }, { $set: { status: 'disabled', disabled_reason: reason } }, { new: true });
     if (!st) { res.status(404).json({ error: 'Store not found.' }); return; }
     await audit(req.agent!, 'store.disabled', { store_id: st.store_id, details: { reason } });
     res.json({ store: storeView(st) });
   });
 
   router.post('/stores/:id/enable', adminOnly, async (req: AgentRequest, res: Response) => {
-    const st = await m.Store.findOneAndUpdate({ store_id: String(req.params.id) }, { $set: { status: 'active', disabled_reason: '' } }, { new: true });
+    const st = await m.Store.findOneAndUpdate({ store_id: String(req.params.id), status: 'disabled' }, { $set: { status: 'active', disabled_reason: '' } }, { new: true });
     if (!st) { res.status(404).json({ error: 'Store not found.' }); return; }
     await audit(req.agent!, 'store.enabled', { store_id: st.store_id });
     res.json({ store: storeView(st) });
@@ -148,7 +228,7 @@ export default function consoleRoutes(ctx: CloudContext) {
 
   router.get('/enrollments', adminOnly, async (_req: AgentRequest, res: Response) => {
     const codes = await m.EnrollmentCode.find().sort({ createdAt: -1 }).limit(200);
-    res.json({ enrollments: codes.map(enrollmentView), required: ctx.requireEnrollment });
+    res.json({ enrollments: codes.map(enrollmentView) });
   });
 
   /** Issue an activation code. The code is returned once; only its hash is kept. */
@@ -184,16 +264,21 @@ export default function consoleRoutes(ctx: CloudContext) {
     for (const key of ['category', 'severity', 'status', 'business_type', 'module', 'platform', 'plan', 'store_id']) {
       if (req.query[key]) f[key] = s(req.query[key], 60);
     }
+    if (req.query.software_id) {
+      const st = await m.Store.findOne({ software_id: normalizeSoftwareId(req.query.software_id) }).select('store_id').lean();
+      f.store_id = st?.store_id || '__none__';
+    }
     const tickets = await m.SupportTicket.find(f).sort({ last_activity_at: -1 }).limit(200).select('-messages').lean();
-    const names = new Map((await m.Store.find({ store_id: { $in: [...new Set(tickets.map(t => t.store_id))] } }).select('store_id business_name').lean())
-      .map(x => [x.store_id, x.business_name]));
-    res.json({ tickets: tickets.map(t => ({ ...t, business_name: names.get(t.store_id) || '' })) });
+    const stores = new Map((await m.Store.find({ store_id: { $in: [...new Set(tickets.map(t => t.store_id))] } }).select('store_id business_name software_id').lean())
+      .map((x: any) => [x.store_id, x]));
+    res.json({ tickets: tickets.map(t => ({ ...t, business_name: stores.get(t.store_id)?.business_name || '', software_id: stores.get(t.store_id)?.software_id || '' })) });
   });
 
   router.get('/tickets/:id', async (req: AgentRequest, res: Response) => {
     const t = await m.SupportTicket.findOne({ ticket_id: String(req.params.id) });
     if (!t) { res.status(404).json({ error: 'Ticket not found.' }); return; }
-    res.json({ ticket: t });
+    const st = await m.Store.findOne({ store_id: t.store_id }).select('business_name software_id').lean() as any;
+    res.json({ ticket: { ...t.toJSON(), business_name: st?.business_name || '', software_id: st?.software_id || '' } });
   });
 
   router.post('/tickets/:id/reply', async (req: AgentRequest, res: Response) => {

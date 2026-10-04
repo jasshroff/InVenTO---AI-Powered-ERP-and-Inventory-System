@@ -32,11 +32,11 @@ const newStoreKeys = () => {
 };
 
 const register = (install_id: string, keys = newStoreKeys(), timestamp = Date.now(), extra: Record<string, unknown> = {}) => req('POST', '/v1/connector/register', {
-  ...extra,
   install_id, public_key: keys.publicPem, timestamp,
   proof: crypto.sign(null, Buffer.from(`register:${install_id}:${timestamp}`), keys.privateKey).toString('base64'),
   profile: { business_name: 'Shree Test Jewellers', business_type: 'jewellery', city: 'Surat', state: 'Gujarat' },
   device: { device_id: 'dev_1', platform: 'darwin-arm64', app_version: '2.0.0' },
+  ...extra,
 });
 
 const agentToken = async (email: string, role: 'agent' | 'admin' = 'agent') => {
@@ -57,7 +57,7 @@ describe('InvyoX Cloud', { skip }, () => {
   before(async () => {
     mongo = await startMongo();
     conn = await mongoose.createConnection(mongo.uri('cloud_test')).asPromise();
-    const built = await createCloudApp({ conn, jwtSecret: 'test-secret', heartbeatIntervalS: 60, requireEnrollment: false, registerLimit: { max: 1000, windowMs: 60_000 } });
+    const built = await createCloudApp({ conn, jwtSecret: 'test-secret', heartbeatIntervalS: 60, requireSoftwareId: false, registerLimit: { max: 1000, windowMs: 60_000 } });
     ctx = built.ctx;
     server = built.app.listen(0);
     base = `http://127.0.0.1:${(server.address() as any).port}`;
@@ -149,46 +149,205 @@ describe('InvyoX Cloud', { skip }, () => {
     });
   });
 
+  describe('software IDs', () => {
+    test('every store gets a stable, unique Software ID like IX48213', async () => {
+      const keys = newStoreKeys();
+      const a = await register('inst_sid_a', keys);
+      assert.match(a.body.software_id, /^IX\d{5}$/);
+      assert.equal((await register('inst_sid_a', keys)).body.software_id, a.body.software_id, 'same ID on re-registration');
+      const hb = await req('POST', '/v1/connector/heartbeat', {}, (await register('inst_sid_a', keys)).body.connector_token);
+      assert.equal(hb.body.software_id, a.body.software_id);
+      const ids = new Set<string>();
+      for (let i = 0; i < 25; i++) ids.add((await register(`inst_sid_many_${i}`)).body.software_id);
+      assert.equal(ids.size, 25, 'unique');
+    });
+
+    test('stores registered before Software IDs existed get one', async () => {
+      const { body } = await register('inst_sid_old');
+      await ctx.m.Store.updateOne({ store_id: body.store_id }, { $unset: { software_id: 1 } });
+      const hb = await req('POST', '/v1/connector/heartbeat', {}, body.connector_token);
+      assert.match(hb.body.software_id, /^IX\d{5}$/, 'assigned at the next check-in');
+      await ctx.m.Store.updateOne({ store_id: body.store_id }, { $unset: { software_id: 1 } });
+      const { backfillSoftwareIds } = await import('../src/softwareId');
+      await backfillSoftwareIds(ctx.m, 'IX');
+      assert.match((await ctx.m.Store.findOne({ store_id: body.store_id }))!.software_id!, /^IX\d{5}$/, 'or at cloud startup');
+    });
+
+    test('an older database (strict install_id index) is migrated so IDs can be issued before setup', async () => {
+      const old = conn.useDb(`${conn.name}_migrate`);
+      await old.collection('stores').createIndex({ install_id: 1 }, { unique: true, name: 'install_id_1' });
+      await old.collection('stores').insertOne({ store_id: 'st_old', install_id: 'inst_old', status: 'active' });
+      const app = await createCloudApp({ conn: old, jwtSecret: 'x' });
+      const idx = (await old.collection('stores').indexes()).find((i: any) => i.name === 'install_id_1');
+      assert.equal(idx?.sparse, true);
+      await app.ctx.m.Store.create({ store_id: 'st_a', status: 'issued' });
+      await app.ctx.m.Store.create({ store_id: 'st_b', status: 'issued' });   // two stores without install_id
+      assert.match((await app.ctx.m.Store.findOne({ store_id: 'st_old' }))!.software_id!, /^IX\d{5}$/, 'old store got a Software ID');
+    });
+
+    test('the prefix is two configurable letters', async () => {
+      const other = await createCloudApp({ conn: conn.useDb(`${conn.name}_prefix_ok`), jwtSecret: 'x', softwareIdPrefix: 'iv' });
+      assert.equal(other.ctx.softwareIdPrefix, 'IV');
+      await assert.rejects(createCloudApp({ conn: conn.useDb(`${conn.name}_prefix_bad`), jwtSecret: 'x', softwareIdPrefix: 'I1' }), /two letters/);
+    });
+
+    test('support finds a store by Software ID — any case or spacing, full or partial', async () => {
+      const agent = await agentToken('agent.sid@invyox.test');
+      const { body } = await register('inst_sid_find');
+      const sid: string = body.software_id;
+      const typed = `${sid.slice(0, 2).toLowerCase()} ${sid.slice(2)}`;
+      const found = await req('GET', `/v1/console/stores?q=${encodeURIComponent(typed)}`, undefined, agent);
+      assert.deepEqual(found.body.stores.map((x: any) => x.software_id), [sid]);
+      assert.ok((await req('GET', `/v1/console/stores?q=${sid.slice(0, 5)}`, undefined, agent)).body.stores.some((x: any) => x.software_id === sid), 'partial');
+      const direct = await req('GET', `/v1/console/stores/${sid.toLowerCase()}`, undefined, agent);
+      assert.equal(direct.body.store.store_id, body.store_id, 'store page by Software ID');
+      assert.equal((await req('GET', '/v1/console/stores/ZZ00000', undefined, agent)).status, 404);
+
+      await req('POST', '/v1/connector/tickets/messages', { client_message_id: 'cm_sid', body: 'printer not working' }, body.connector_token);
+      const tickets = await req('GET', `/v1/console/tickets?software_id=${sid}`, undefined, agent);
+      assert.equal(tickets.body.tickets.length, 1);
+      assert.equal(tickets.body.tickets[0].software_id, sid);
+      assert.equal((await req('GET', '/v1/console/tickets?software_id=ZZ00000', undefined, agent)).body.tickets.length, 0);
+    });
+  });
+
   describe('enrollment gate', () => {
-    test('new installs need a valid activation code; known installs never do', async () => {
-      ctx.requireEnrollment = true;
+    test('a new install must claim a Software ID issued in the console; known installs never need it again', async () => {
+      ctx.requireSoftwareId = true;
       try {
-        const admin = await agentToken('admin.en@invyox.test', 'admin');
-        const agent = await agentToken('agent.en@invyox.test');
-        assert.equal((await req('POST', '/v1/console/enrollments', { label: 'x' }, agent)).status, 403, 'admins only');
+        const admin = await agentToken('admin.sw@invyox.test', 'admin');
+        const agent = await agentToken('agent.sw@invyox.test');
+        assert.equal((await req('POST', '/v1/console/software-ids', { business_name: 'x' }, agent)).status, 403, 'admins only');
 
         const keys = newStoreKeys();
-        const none = await register('inst_en1', keys);
+        const none = await register('inst_sw1', keys);
         assert.equal(none.status, 403);
-        assert.equal(none.body.code, 'enrollment_required');
-        assert.equal((await register('inst_en1', keys, Date.now(), { enrollment_code: 'AAAA-BBBB-CCCC' })).body.code, 'invalid_enrollment');
+        assert.equal(none.body.code, 'software_id_required');
 
-        const issued = await req('POST', '/v1/console/enrollments', { label: 'Aurum Jewellers', plan: 'pro', max_uses: 1, expires_in_days: 7 }, admin);
-        assert.equal(issued.status, 201);
-        assert.match(issued.body.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-        assert.ok(!JSON.stringify(await ctx.m.EnrollmentCode.findOne().lean()).includes(issued.body.code.replace(/-/g, '')), 'only the hash is stored');
+        const issued = await req('POST', '/v1/console/software-ids', { business_name: 'Aurum Jewellers', city: 'Jaipur', plan: 'pro', setup_within_days: 7 }, admin);
+        assert.equal(issued.status, 201, JSON.stringify(issued.body));
+        const sid: string = issued.body.store.software_id;
+        const pin: string = issued.body.pin;
+        assert.match(sid, /^IX\d{5}$/);
+        assert.match(pin, /^\d{6}$/, 'a 6-digit PIN is issued with the ID');
+        assert.ok(!JSON.stringify(await ctx.m.Store.findOne({ software_id: sid }).lean()).includes(`"${pin}"`), 'only the PIN hash is stored');
+        assert.equal((await req('GET', `/v1/console/stores/${sid}`, undefined, agent)).body.store.pin, undefined, 'the PIN is never shown again');
+        assert.equal(issued.body.store.waiting_for_setup, true);
+        const listed = (await req('GET', `/v1/console/stores?q=${sid}`, undefined, agent)).body.stores[0];
+        assert.equal(listed.waiting_for_setup, true);
+        assert.equal(listed.online, false);
 
-        const ok = await register('inst_en1', keys, Date.now(), { enrollment_code: issued.body.code.toLowerCase().replace(/-/g, ' ') });
+        assert.equal((await register('inst_sw1', keys, Date.now(), { software_id: 'IX00000', software_pin: pin })).body.code, 'invalid_software_id');
+        assert.equal((await register('inst_sw1', keys, Date.now(), { software_id: sid })).body.code, 'invalid_software_id', 'the ID alone is not enough');
+        const wrongPin = pin === '000000' ? '111111' : '000000';
+        const wrong = await register('inst_sw1', keys, Date.now(), { software_id: sid, software_pin: wrongPin });
+        assert.equal(wrong.body.code, 'invalid_software_id', 'wrong PIN gets the same generic error');
+        // During setup the store has no profile yet, exactly like the real first step
+        const ok = await register('inst_sw1', keys, Date.now(), { software_id: `${sid.slice(0, 2).toLowerCase()} ${sid.slice(2)}`, software_pin: pin, profile: {} });
         assert.equal(ok.status, 200, JSON.stringify(ok.body));
-        const store = await ctx.m.Store.findOne({ store_id: ok.body.store_id });
-        assert.equal(store!.plan, 'pro');
-        assert.equal(store!.enrolled_with, issued.body.enrollment.code_id);
+        assert.equal(ok.body.software_id, sid);
+        assert.equal(ok.body.store_id, issued.body.store.store_id, 'claims the issued store record');
+        assert.equal(ok.body.issued_for.business_name, 'Aurum Jewellers', 'setup can pre-fill what InvyoX entered');
+        assert.equal(ok.body.licence.payload.plan, 'pro');
+        const claimed = await ctx.m.Store.findOne({ software_id: sid });
+        assert.equal(claimed!.status, 'active');
+        assert.equal(claimed!.business_name, 'Aurum Jewellers', 'an empty setup profile never wipes the issued name');
+        assert.equal(claimed!.pin_hash, undefined, 'the PIN is single-use');
 
-        assert.equal((await register('inst_en2', newStoreKeys(), Date.now(), { enrollment_code: issued.body.code })).body.code, 'invalid_enrollment', 'single use');
-        assert.equal((await register('inst_en1', keys)).status, 200, 're-registration (rotation) needs no code');
+        assert.equal((await register('inst_sw2', newStoreKeys(), Date.now(), { software_id: sid, software_pin: pin })).body.code, 'invalid_software_id', 'one installation only');
+        assert.equal((await register('inst_sw1', keys)).status, 200, 're-registration (rotation) needs no Software ID');
 
-        const multi = await req('POST', '/v1/console/enrollments', { label: 'Reseller batch', max_uses: 0 }, admin);
-        assert.equal((await register('inst_en3', newStoreKeys(), Date.now(), { enrollment_code: multi.body.code })).status, 200);
-        assert.equal((await req('POST', `/v1/console/enrollments/${multi.body.enrollment.code_id}/revoke`, {}, admin)).status, 200);
-        assert.equal((await register('inst_en4', newStoreKeys(), Date.now(), { enrollment_code: multi.body.code })).body.code, 'invalid_enrollment', 'revoked');
+        // Reinstall on a new computer: the old installation is cut off, the new one claims the same ID
+        const reopened = await req('POST', `/v1/console/stores/${claimed!.store_id}/reopen-setup`, { setup_within_days: 7 }, admin);
+        assert.equal(reopened.body.store.waiting_for_setup, true);
+        assert.match(reopened.body.pin, /^\d{6}$/, 'reopening issues a fresh PIN');
+        assert.equal((await req('POST', '/v1/connector/heartbeat', {}, ok.body.connector_token)).status, 401, 'old installation cut off');
+        assert.equal((await register('inst_sw1', keys)).body.code, 'software_id_required', 'and cannot silently re-claim');
+        assert.equal((await register('inst_sw3', newStoreKeys(), Date.now(), { software_id: sid, software_pin: pin })).body.code, 'invalid_software_id', 'the old PIN is dead');
+        const moved = await register('inst_sw3', newStoreKeys(), Date.now(), { software_id: sid, software_pin: reopened.body.pin });
+        assert.equal(moved.status, 200);
+        assert.equal(moved.body.store_id, claimed!.store_id, 'same store, history kept');
 
-        const old = await req('POST', '/v1/console/enrollments', { label: 'Old' }, admin);
-        await ctx.m.EnrollmentCode.updateOne({ code_id: old.body.enrollment.code_id }, { $set: { expires_at: new Date(Date.now() - 1000) } });
-        assert.equal((await register('inst_en5', newStoreKeys(), Date.now(), { enrollment_code: old.body.code })).body.code, 'invalid_enrollment', 'expired');
-        assert.equal((await req('POST', '/v1/console/enrollments', { label: 'Bad', expires_in_days: 999 }, admin)).status, 400);
+        // Expired and cancelled IDs
+        const late = await req('POST', '/v1/console/software-ids', { business_name: 'Late Store' }, admin);
+        await ctx.m.Store.updateOne({ store_id: late.body.store.store_id }, { $set: { claim_expires_at: new Date(Date.now() - 1000) } });
+        assert.equal((await register('inst_sw4', newStoreKeys(), Date.now(), { software_id: late.body.store.software_id, software_pin: late.body.pin })).body.code, 'invalid_software_id', 'expired');
+        assert.equal((await req('GET', `/v1/console/stores/${late.body.store.software_id}`, undefined, agent)).body.store.setup_window_expired, true);
+        assert.equal((await req('POST', `/v1/console/stores/${late.body.store.store_id}/cancel-issue`, {}, admin)).status, 200);
+        assert.equal((await req('GET', `/v1/console/stores/${late.body.store.software_id}`, undefined, agent)).status, 404);
+        assert.equal((await req('POST', `/v1/console/stores/${claimed!.store_id}/cancel-issue`, {}, admin)).status, 409, 'a store in use cannot be cancelled');
       } finally {
-        ctx.requireEnrollment = false;
+        ctx.requireSoftwareId = false;
       }
+    });
+
+    test('5 wrong PINs lock an ID until an admin issues a new PIN', async () => {
+      ctx.requireSoftwareId = true;
+      try {
+        const admin = await agentToken('admin.pin@invyox.test', 'admin');
+        const issued = await req('POST', '/v1/console/software-ids', { business_name: 'PIN Store' }, admin);
+        const { software_id: sid } = issued.body.store;
+        const pin: string = issued.body.pin;
+        const wrongPin = pin === '000000' ? '111111' : '000000';
+        // Spread over different IPs, so the per-IP limit does not stop it — the per-ID lock does
+        for (let i = 0; i < 5; i++) {
+          const keys = newStoreKeys();
+          const ts = Date.now();
+          await fetch(`${base}/v1/connector/register`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': `203.0.113.${50 + i}` },
+            body: JSON.stringify({ install_id: `inst_pin_${i}`, public_key: keys.publicPem, timestamp: ts, proof: crypto.sign(null, Buffer.from(`register:inst_pin_${i}:${ts}`), keys.privateKey).toString('base64'), software_id: sid, software_pin: wrongPin }),
+          });
+        }
+        const view = (await req('GET', `/v1/console/stores/${sid}`, undefined, admin)).body.store;
+        assert.equal(view.pin_locked, true);
+        assert.equal((await register('inst_pin_ok', newStoreKeys(), Date.now(), { software_id: sid, software_pin: pin })).body.code, 'invalid_software_id', 'even the right PIN is refused while locked');
+        assert.ok(await ctx.m.CloudAudit.exists({ action: 'software_id.pin_locked' }));
+        const audits = JSON.stringify(await ctx.m.CloudAudit.find({ store_id: view.store_id }).lean());
+        assert.ok(!/"(software_)?pin"\s*:/.test(audits), 'PINs never reach the audit log');
+
+        const reset = await req('POST', `/v1/console/stores/${view.store_id}/reset-pin`, {}, admin);
+        assert.equal(reset.status, 200);
+        assert.equal(reset.body.store.pin_locked, false);
+        assert.equal((await register('inst_pin_ok', newStoreKeys(), Date.now(), { software_id: sid, software_pin: pin })).body.code, 'invalid_software_id', 'old PIN dead after reset');
+        assert.equal((await register('inst_pin_new', newStoreKeys(), Date.now(), { software_id: sid, software_pin: reset.body.pin })).status, 200);
+        assert.equal((await req('POST', `/v1/console/stores/${view.store_id}/reset-pin`, {}, admin)).status, 409, 'no PIN once set up');
+      } finally {
+        ctx.requireSoftwareId = false;
+      }
+    });
+
+    test('wrong Software IDs are rate-limited per client IP', async () => {
+      ctx.requireSoftwareId = true;
+      try {
+        const keys = newStoreKeys();
+        const attempt = (ip: string, sid: string) => {
+          const ts = Date.now();
+          return fetch(`${base}/v1/connector/register`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+            body: JSON.stringify({ install_id: 'inst_guess', public_key: keys.publicPem, timestamp: ts, proof: crypto.sign(null, Buffer.from(`register:inst_guess:${ts}`), keys.privateKey).toString('base64'), software_id: sid }),
+          });
+        };
+        for (let i = 0; i < 10; i++) assert.equal((await attempt('198.51.100.7', `IX${10000 + i}`)).status, 403);
+        assert.equal((await attempt('198.51.100.7', 'IX20000')).status, 429);
+        assert.equal((await attempt('198.51.100.8', 'IX20000')).status, 403, 'other clients unaffected');
+      } finally {
+        ctx.requireSoftwareId = false;
+      }
+    });
+
+    test('a connected store can apply a new code later (plan change), once', async () => {
+      const admin = await agentToken('admin.up@invyox.test', 'admin');
+      const { body } = await register('inst_upgrade');
+      assert.equal((await ctx.m.Store.findOne({ store_id: body.store_id }))!.plan, 'trial');
+      const issued = await req('POST', '/v1/console/enrollments', { label: 'Upgrade to pro', plan: 'pro' }, admin);
+      assert.equal((await req('POST', '/v1/connector/enrollment', { enrollment_code: 'AAAA-BBBB-CCCC' }, body.connector_token)).status, 403);
+      const ok = await req('POST', '/v1/connector/enrollment', { enrollment_code: issued.body.code }, body.connector_token);
+      assert.equal(ok.status, 200, JSON.stringify(ok.body));
+      assert.equal(ok.body.plan, 'pro');
+      assert.equal(ok.body.licence.payload.plan, 'pro', 'fresh licence carries the new plan');
+      assert.equal((await ctx.m.Store.findOne({ store_id: body.store_id }))!.plan, 'pro');
+      assert.equal((await req('POST', '/v1/connector/enrollment', { enrollment_code: issued.body.code }, body.connector_token)).status, 403, 'single use');
+      assert.equal((await req('POST', '/v1/connector/enrollment', { enrollment_code: issued.body.code })).status, 401, 'needs the connector token');
     });
 
     test('/register is rate-limited per client IP', async () => {

@@ -1,7 +1,7 @@
 import { Router, Response } from 'express';
 import { AuthRequest, authenticate, authorize } from '../middleware/auth';
 import { getSettings } from '../utils/settings';
-import { supportPreferencesOf } from '../utils/storeConfig';
+import { consentsOf, supportPreferencesOf } from '../utils/storeConfig';
 import { broadcast } from '../utils/realtime';
 import { COMMAND_CATALOG, PLUGIN_DATASETS, SUPPORT_SCOPES } from '../support/protocol';
 import '../plugins/handlers';
@@ -63,6 +63,7 @@ router.get('/status', authorize('admin', 'manager'), handle(async (_req, res) =>
   res.json({
     connector: await connectorStatus(),
     preferences: supportPreferencesOf(await getSettings()),
+    consents: consentsOf(await getSettings()),
     scopes: SUPPORT_SCOPES,
     commands: COMMAND_CATALOG,
   });
@@ -76,7 +77,7 @@ router.post('/connect', authorize('admin'), handle(async (_req, res) => {
 
 // POST /api/support/enroll — connect this store with the activation code InvyoX issued
 router.post('/enroll', authorize('admin'), handle(async (req, res) => {
-  res.json({ connector: await enroll(owner(req), req.body?.code) });
+  res.json({ connector: await enroll(owner(req), req.body?.code, req.body?.pin) });
 }));
 
 // ───────────── chat & tickets ─────────────
@@ -136,6 +137,13 @@ router.post('/audit/:id/rollback', authorize('admin'), handle(async (req, res) =
   const event = await rollback(String(req.params.id), ownerActor(req));
   broadcast(req, 'settings_changed', { action: 'support_rollback' });
   res.json({ event });
+}));
+
+// PUT /api/support/consents — the owner switches diagnostics / add-ons on or off for good
+router.put('/consents', authorize('admin'), handle(async (req, res) => {
+  const consents = await applyAsOwner('consents.update', req.body, ownerActor(req));
+  broadcast(req, 'settings_changed', { action: 'consents' });
+  res.json({ consents });
 }));
 
 // PUT /api/support/preferences — the owner changes their support contact preference directly

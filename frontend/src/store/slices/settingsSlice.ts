@@ -136,6 +136,7 @@ export interface Suspension { suspended: boolean; reason: string | null; message
 
 interface SettingsState {
   suspension: Suspension | null;
+  softwareId: string;   // e.g. IX48213, issued by InvyoX
   public: PublicSettings | null;
   full: StoreSettings | null;
   hasUsers: boolean;
@@ -145,6 +146,7 @@ interface SettingsState {
 
 const initialState: SettingsState = {
   suspension: null,
+  softwareId: '',
   public: null,
   full: null,
   hasUsers: true,
@@ -159,9 +161,10 @@ const settingsSlice = createSlice({
     publicLoading(state) {
       if (state.status !== 'ready') state.status = 'loading';
     },
-    publicLoaded(state, action: PayloadAction<{ settings: PublicSettings; has_users: boolean; states: Record<string, string>; suspension?: Suspension }>) {
+    publicLoaded(state, action: PayloadAction<{ settings: PublicSettings; has_users: boolean; states: Record<string, string>; suspension?: Suspension; software_id?: string }>) {
       state.public = action.payload.settings;
       state.suspension = action.payload.suspension?.suspended ? action.payload.suspension : null;
+      state.softwareId = action.payload.software_id || '';
       state.hasUsers = action.payload.has_users;
       state.states = action.payload.states;
       state.status = 'ready';

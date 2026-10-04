@@ -16,7 +16,7 @@ store registration → heartbeat → support chat creates ticket → console lis
 
 | Loop | State | Notes |
 |---|---|---|
-| 1 Store registration | ✅ | Device-key proof, idempotent, rotate + disable, **activation codes**, per-IP rate limit |
+| 1 Store registration | ✅ | **Software ID issued in the console first; setup can't continue without claiming it**; device-key proof, rotate + disable, per-IP limits |
 | 2 Heartbeat & health | ✅ | Outbound only, allow-listed health, backoff when offline, fast poll during sessions |
 | 3 Chat → ticket | ✅ (rule-based AI) | Keyword classifier behind `TicketClassifier`; offline queue; console filters |
 | 4 Support session | ✅ | One-time code, scopes, expiry, owner revoke, local enforcement, history |
@@ -50,7 +50,7 @@ store registration → heartbeat → support chat creates ticket → console lis
   session changes ride back on the heartbeat reply. WebSocket push is a later optimisation (see Gaps).
 - **Daily ERP work does not need the cloud to be up.** A store keeps working while offline for as long
   as its licence lease lasts (30 days by default). A never-connected install without
-  `INVYOX_CLOUD_URL` (and without `INVYOX_LICENCE_REQUIRED=true`) is not licence-checked at all.
+  `INVYOX_CLOUD_URL` cannot be set up at all (strict); only `INVYOX_LICENCE_REQUIRED=false` (development) skips this.
 
 ## Trust model
 
@@ -66,7 +66,7 @@ store registration → heartbeat → support chat creates ticket → console lis
 | Everything audited | Local `support_audit_events`: actor, action, target, session, command, ticket, reason, old/new value, approval source, rollback state. Cloud `CloudAudit` logs every console action | both sides |
 | Reversible where possible | Owner can undo the **latest** change to a target (older ones are blocked so later changes are never silently overwritten) | `rollback` |
 | No business data leaves without approval | Heartbeat, ticket context and registration profile are allow-listed on **both** sides (store sends only app facts; cloud drops unknown fields). Profile = name, type, city, state | `safeHealth`, `safeContext` |
-| Only InvyoX-approved stores connect | New installs need an activation code (console admin issues it: plan, uses, expiry; only the hash is stored). Known installs re-register with their device key and never need it again. `/register` is rate-limited per IP | `connector.ts` `/register`, `console.ts` `/enrollments` |
+| Only stores InvyoX issued can be set up | A new installation must claim a Software ID **with its 6-digit PIN** issued in the console (one installation, within its setup window; generic constant-time error; 10 wrong tries per IP per hour; 5 wrong PINs lock the ID; PIN stored as bcrypt, single-use). Setup refuses to finish without it. Known installs re-register with their device key. Reinstalls need *Allow setup on a new computer*, which cuts off the old installation | `connector.ts` `/register`, `console.ts` `/software-ids`, `routes/settings.ts` |
 | Diagnostics contain no business data | Report sections are fixed (app, database health, modules, print-layout choices, connector, recent errors, failed commands). Free text is redacted *in the store* (emails, phone/account/Aadhaar numbers, GSTIN/PAN/IFSC, tokens, DB credentials, duplicate-key values). The full report is saved in the owner's History; viewing it in the console is audited | `support/diagnostics.ts` |
 | Data is not kept forever | MongoDB TTL indexes on a per-document `purge_at` / `expires_at` (see Retention) | models on both sides |
 | InvyoX can stop a store using the software | Disable in the console → the store's next check-in (≤ 60 s, or 5 min if already offline-retrying) gets `403 store_disabled` with the reason → every API except sign-in, `/settings/public`, `GET /settings` and Support returns `423 store_suspended`; the AI service honours the same flag. "Disabled" stays set until InvyoX answers otherwise — going offline does not unlock | `support/licence.ts` `licenceGate` |
@@ -107,16 +107,45 @@ licence, the enforcement latch, the clock high-water mark and the evaluated `sus
 
 ## Flows
 
-0. **Activation.** A console admin issues an activation code (Activation codes tab) and gives it to
-   the owner. The owner types it in InVenTO → Support (or the installer sets `INVYOX_ENROLLMENT_CODE`).
-   Until then the connector checks every 30 min and the Support page shows the activation box; the
-   store itself works normally. The code is sent only with the first registration and then forgotten.
+0. **Issue → setup (strict).** Every store starts in the console: *Stores → Issue a Software ID*
+   (admin; store name, city, plan, setup window 1–90 days) → the **Software ID** (e.g. `IX48213`) and a
+   **6-digit PIN** are shown once to give to the owner, and the store appears as **waiting for setup**.
+   After installing InVenTO, the **first setup step asks for both**; setup cannot continue until the
+   store claims the ID (`POST /api/settings/setup/software-id {software_id, pin}` → cloud `/register`
+   with `software_id` + `software_pin`). The claim works for **one installation only**, before the setup
+   window ends. Wrong ID/PIN pairs all get one generic error (and take the same time — a bcrypt compare
+   always runs), at most 10 per IP per hour, and **5 wrong PINs lock that ID** until an admin presses
+   *Reset PIN*. The cloud stores only a bcrypt hash of the PIN and deletes it once the ID is claimed;
+   PINs never appear in audit logs.
+   Setup then pre-fills the store name/city InvyoX entered, and finishing setup
+   (`POST /api/settings/setup`) is refused without a claimed ID and the required permissions.
+   - *Reinstall / new computer:* store page → **Allow setup on a new computer** (7 days, **new PIN**).
+     The old installation's credentials stop working and it cannot re-claim the ID; the owner enters the
+     same Software ID with the new PIN on the new computer — same store, history kept.
+   - *Lost or locked PIN:* **Reset PIN** / **Generate new PIN** (IDs issued before PINs existed show this).
+   - *Setup window ran out:* **Reopen / extend setup window** (new PIN). *Never used:* **Cancel this Software ID**.
+   - *Older installs* that were set up before Software IDs: they lock (`not_activated`) until the owner
+     enters an issued Software ID in **Support → Licence & activation** (`/support?tab=licence`).
+   - *Plan changes* for set-up stores use **Plan codes** (console tab; owner enters it in the same
+     Licence & activation tab → `POST /v1/connector/enrollment`).
+
+**Permissions (asked once, in setup).** A *Permissions* step before the admin account:
+- Required to continue: **InvyoX connection** (licence checks, updates, support — app health only,
+  never customers, stock, bills or money) and the **licence terms** (locks after 30 days without a
+  check-in or when InvyoX suspends the store; sign-in and Support stay available).
+- The owner's choice, **enforced**: *diagnostic reports* and *add-ons*. Switched off ⇒ those scopes
+  can't be granted in a support session and InvyoX commands needing them are refused
+  (`out_of_scope`). Changeable later in Support → Licence & activation (audited, undoable).
+- Device: **camera** (barcode scanning) and **microphone** (voice assistant) — the only device
+  features InVenTO uses — requested from the browser right there; the result is recorded. Browsers
+  grant per device, so other counters are asked on first use.
+- Stored in `Settings.consents` with `accepted_at` and `accepted_by`.
+
 1. **Registration.** After setup completes (`POST /api/settings/setup` kicks the connector), the store
    signs `register:<install_id>:<timestamp>` with its device key. Cloud verifies, creates or finds the
    store by `install_id`, returns `store_id`, a new connector token and its public key. Same key ⇒
    same `store_id` (idempotent). Different key for a known `install_id` ⇒ `409 identity_conflict`.
-   A *new* `install_id` needs a valid activation code when enrollment is required
-   (`403 enrollment_required` / `invalid_enrollment`); the code's plan becomes the store's plan.
+   A *new* `install_id` must claim an issued Software ID (`403 software_id_required` / `invalid_software_id`).
 2. **Rotation.** Console admin → *Rotate credentials* invalidates the token. Next call gets
    `401 invalid_credentials`; the connector re-registers with its device key and continues — no
    owner action needed.
@@ -149,8 +178,9 @@ licence, the enforcement latch, the clock high-water mark and the evaluated `sus
 
 | Method & path | Body → Response |
 |---|---|
-| `POST /register` | `{install_id, public_key, timestamp, proof, profile, device, enrollment_code?}` → `{store_id, connector_token, cloud_public_key, heartbeat_interval_s}` · errors `bad_proof` 401, `clock_skew` 400, `identity_conflict` 409, `store_disabled` / `enrollment_required` / `invalid_enrollment` 403, `rate_limited` 429 |
+| `POST /register` | `{install_id, public_key, timestamp, proof, profile, device, software_id?, software_pin?}` → `{store_id, software_id, connector_token, cloud_public_key, heartbeat_interval_s, licence, issued_for}` · errors `bad_proof` 401, `clock_skew` 400, `identity_conflict` 409, `store_disabled` / `software_id_required` / `invalid_software_id` 403, `rate_limited` 429 |
 | `POST /heartbeat` | `{device_id, app_version, platform, health, profile}` → `{server_time, next_heartbeat_s, commands:[{envelope, signature}], sessions:[{session_id, status, redeemed_by, expires_at}], licence:{payload, signature}}` (`/register` also returns `licence`; `403 store_disabled` includes `reason`) |
+| `POST /enrollment` | `{enrollment_code}` → `{plan, licence}` — a set-up store applies a plan code; single use |
 | `POST /sessions` | `{session_id, code_hash, scopes, expires_at, reason, started_by}` → `201 {session}` (idempotent on `session_id`) |
 | `POST /sessions/:id/revoke` | `{revoked_by}` → `{session}` |
 | `POST /commands/:id/result` | `{status: succeeded\|failed\|rejected\|awaiting_approval, result?, failure?}` (final states are never overwritten). For `diagnostics.request`, `result.bundle` is required and is stored as a `DiagnosticBundle` |
@@ -166,7 +196,7 @@ Error bodies are `{code, error}`.
 `GET /tickets/:id` · `POST /tickets/:id/reply` · `PATCH /tickets/:id` · `POST /sessions/redeem {code}` ·
 `GET /sessions?store_id&mine` · `POST /sessions/:id/end` · `POST /commands {session_id, type, payload, reason, ticket_id?}` ·
 `GET /commands` · `GET /commands/:id` · `GET /diagnostics?store_id` · `GET /diagnostics/:id` (audited) ·
-`GET /audit?store_id` · admin only: `GET /enrollments`, `POST /enrollments {label, plan, max_uses, expires_in_days}` (returns the code once),
+`GET /audit?store_id` · admin only: `POST /software-ids {business_name, city, plan, setup_within_days, notes}` → `{store, pin}` (PIN shown once), `POST /stores/:id/reset-pin` → `{store, pin}`, `POST /stores/:id/reopen-setup {setup_within_days}` → `{store, pin}`, `POST /stores/:id/cancel-issue`, plan codes `GET /enrollments`, `POST /enrollments {label, plan, max_uses, expires_in_days}` (returns the code once),
 `POST /enrollments/:id/revoke`, `POST /plugins {manifest, code, notes}` (validates, signs), `POST /plugins/:id/:version/withdraw` ·
 `GET /plugins` · `GET /plugins/:id/:version` · `POST /commands` with `type: plugin.install, payload: {plugin_id, version}` (expanded to the signed package) or `plugin.uninstall, {plugin_id}`
 
@@ -235,17 +265,17 @@ before every store has updated.
 | Variable | Where | Meaning |
 |---|---|---|
 | `INVYOX_CLOUD_URL` | store backend | Cloud base URL. Blank = connector off |
-| `INVYOX_ENROLLMENT_CODE` | store backend | Activation code for the first registration (alternative to the owner typing it in Support) |
-| `INVYOX_LICENCE_REQUIRED` | store backend | `true` = lock until a licence is held, even before the first connection (for distributed installs). Default `false`: enforcement starts once the store first holds a licence |
+| `INVYOX_LICENCE_REQUIRED` | store backend | Default `true` (strict): setup needs a claimed Software ID and InVenTO needs a valid licence. `false` = local development without InvyoX only |
 | `INVYOX_CLOUD_PUBLIC_KEY` | store backend | Pinned command-signing key (PEM, `\n` escapes allowed). Strongly recommended for production |
 | `CONNECTOR_SECRET_KEY` | store backend | Seals connector secrets at rest (default: derived from `JWT_SECRET`). Changing it orphans the sealed token → reset the `support_connector` doc |
 | `CLOUD_MONGO_URI`, `PORT` | cloud | Cloud database and port (default 7001) |
 | `INVYOX_SIGNING_PRIVATE_KEY` | cloud | Ed25519 PKCS#8 PEM. **Required in production**; dev generates one and stores it in the cloud DB |
 | `CONSOLE_JWT_SECRET` | cloud | **Required in production**; dev uses a per-process random secret |
 | `HEARTBEAT_INTERVAL_S`, `ACTIVE_POLL_S` | cloud | Defaults 60 and 5 |
-| `INVYOX_REQUIRE_ENROLLMENT` | cloud | `true`/`false`. Default: on when `NODE_ENV=production`, off otherwise |
+| `INVYOX_REQUIRE_SOFTWARE_ID` | cloud | Default `true`: new installations must claim an issued Software ID. `false` = development only |
 | `REGISTER_RATE_LIMIT` | cloud | `/register` calls per IP per 15 min (default 30) |
 | `TRUST_PROXY` | cloud | Proxy hops trusted for the client IP (default `1`, i.e. behind InvyoX's load balancer). Set `0` if the cloud is exposed directly, or clients could spoof `X-Forwarded-For` to dodge the rate limit |
+| `SOFTWARE_ID_PREFIX` | cloud | Two letters that start every Software ID (default `IX`). Changing it affects new stores only |
 | `LICENCE_LEASE_DAYS` | cloud | How long a store keeps working without a check-in (default 30) |
 | `DIAGNOSTIC_RETENTION_DAYS`, `TICKET_RETENTION_DAYS`, `AUDIT_RETENTION_DAYS` | cloud | Defaults 30, 365, 730 (see Retention) |
 
@@ -310,7 +340,7 @@ localhost port — `test-support/mongod.ts`); they skip if `mongod` isn't instal
 - Add-ons end to end: upload → install in session → owner approval → figure computed on real stock (e2e);
   registry validation, signing, immutability, no agent-supplied code, withdrawal (cloud).
 - `cloud/test/cloud.test.ts` (16): registration idempotency, key takeover, bad/stale proof, health
-  allow-list, disable/rotate permissions, activation codes (required, wrong, single-use, unlimited,
+  allow-list, disable/rotate permissions, Software ID issue/claim/one-installation/reopen/expire/cancel and claim rate limit, plan codes (wrong, single-use, unlimited,
   revoked, expired, admin-only), per-IP register limit, ticket classification and idempotency,
   ticket retention, console auth, single-use session codes, agent binding, cloud scope check,
   diagnostic bundles + TTL, expiry, redeem rate limiting, revoke cancels queue.
@@ -324,7 +354,7 @@ localhost port — `test-support/mongod.ts`); they skip if `mongod` isn't instal
 
 ## Known gaps and next steps (in priority order)
 
-Done since the first milestone: enrollment gate + register rate limit, diagnostics reports, retention,
+Done since the first milestone: Software ID issued first + strict setup + permissions step, register rate limits, diagnostics reports, retention,
 licence lease + suspension, per-store add-ons.
 
 **Limits of licence enforcement, honestly:** it runs on the customer's machine. It stops normal use

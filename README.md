@@ -59,11 +59,13 @@ else needs to be opened or configured. On a phone, the ☰ button opens the menu
 
 Open http://localhost:5173 — a fresh install starts the **setup wizard**:
 
+0. Enter the **Software ID** and **6-digit PIN** InvyoX issued for your store (e.g. `IX48213` + PIN) — setup continues only once they are verified.
 1. Choose **InVenTO for Jewellery Store**.
 2. Enter the store name, logo, contact details, address, GSTIN/PAN and BIS registration.
 3. Pick the metals you sell, today's gold/silver rates and numbering prefixes.
 4. Add bank/UPI details and invoice terms (optional).
-5. Create the owner's admin account.
+5. **Permissions** — allow the InvyoX connection and licence terms (required), choose diagnostics/add-ons, and allow camera/microphone on this device.
+6. Create the owner's admin account.
 
 InVenTO then customises itself: invoices, tags, the sidebar, login screen, customer
 messages, item/invoice/customer numbering and GST (CGST+SGST vs IGST by place of supply)
@@ -165,6 +167,13 @@ every check-in (valid 30 days). If InvyoX suspends the store, or it can't check 
 that, InVenTO locks — only sign-in and Support keep working — and unlocks at the next successful
 check-in. Without `INVYOX_CLOUD_URL` a never-connected install runs fully offline.
 Architecture, trust model and APIs: [docs/INVYOX_SUPPORT.md](docs/INVYOX_SUPPORT.md).
+
+### CI/CD and branch rules
+
+Every push to every branch runs CI (typecheck, build, tests, Docker builds) and security checks
+(secret scan, dependency audit, Semgrep); `main` only changes through pull requests with those checks
+passing, and each green `main` build is published to GitHub Container Registry. Details:
+[docs/CI_CD.md](docs/CI_CD.md).
 
 ### The assistant's own model (no external AI, no API key)
 

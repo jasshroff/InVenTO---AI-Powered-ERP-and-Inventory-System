@@ -59,8 +59,12 @@ export const authAPI = {
 
 export const settingsAPI = {
   getPublic: () => api.get('/settings/public'),
+  /** Lock screen: check in with InvyoX now (e.g. after a re-enable). */
+  recheck: () => api.post('/settings/public/recheck'),
   get: () => api.get('/settings'),
   setup: (data: any) => api.post('/settings/setup', data),
+  /** First setup step: claim the Software ID InvyoX issued for this store. */
+  claimSoftwareId: (software_id: string, pin: string) => api.post('/settings/setup/software-id', { software_id, pin }),
   update: (data: any) => api.put('/settings', data),
   updateRates: (rates: any) => api.put('/settings/rates', rates),
 };
@@ -232,7 +236,7 @@ export const aiAPI = {
 export const supportAPI = {
   status: () => api.get('/support/status'),
   connect: () => api.post('/support/connect'),
-  enroll: (code: string) => api.post('/support/enroll', { code }),
+  enroll: (code: string, pin?: string) => api.post('/support/enroll', { code, pin }),
   tickets: () => api.get('/support/tickets'),
   sendMessage: (data: { body: string; ticket_id?: string; page?: string }) => api.post('/support/tickets/messages', data),
   sessions: () => api.get('/support/sessions'),
@@ -244,6 +248,7 @@ export const supportAPI = {
   audit: () => api.get('/support/audit'),
   rollback: (id: string) => api.post(`/support/audit/${id}/rollback`),
   updatePreferences: (data: any) => api.put('/support/preferences', data),
+  updateConsents: (data: { diagnostics?: boolean; addons?: boolean }) => api.put('/support/consents', data),
 };
 
 /** Add-ons InvyoX built for this store (run in a sandbox on the store's server). */

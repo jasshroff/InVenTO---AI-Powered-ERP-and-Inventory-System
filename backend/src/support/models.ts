@@ -16,6 +16,7 @@ export interface IConnectorState extends Document {
   device_private_key: string;  // sealed; proves identity when (re-)registering
   device_public_key: string;
   store_id: string;            // assigned by InvyoX Cloud
+  software_id: string;         // e.g. IX48213 — the ID the owner quotes to InvyoX support
   connector_token: string;     // sealed; bearer credential for the connector API
   cloud_url: string;
   cloud_public_key: string;    // pinned key that must sign every remote command
@@ -26,7 +27,6 @@ export interface IConnectorState extends Document {
   missed_heartbeats: number;
   last_error: string;
   last_error_code: string;
-  enrollment_code: string;    // sealed; InvyoX activation code, kept only until the first registration succeeds
   licence?: { payload: any; signature: string };  // latest licence lease signed by InvyoX
   licence_required: boolean;  // latched once this install has held a licence; never cleared by the app
   clock_high_water?: Date;    // latest time seen, to detect the clock being set back to stretch a lease
@@ -42,6 +42,7 @@ const ConnectorStateSchema = new Schema<IConnectorState>({
   device_private_key: { type: String, required: true },
   device_public_key: { type: String, required: true },
   store_id: { type: String, default: '' },
+  software_id: { type: String, default: '' },
   connector_token: { type: String, default: '' },
   cloud_url: { type: String, default: '' },
   cloud_public_key: { type: String, default: '' },
@@ -52,7 +53,6 @@ const ConnectorStateSchema = new Schema<IConnectorState>({
   missed_heartbeats: { type: Number, default: 0 },
   last_error: { type: String, default: '' },
   last_error_code: { type: String, default: '' },
-  enrollment_code: { type: String, default: '' },
   licence: { type: Schema.Types.Mixed },
   licence_required: { type: Boolean, default: false },
   clock_high_water: Date,

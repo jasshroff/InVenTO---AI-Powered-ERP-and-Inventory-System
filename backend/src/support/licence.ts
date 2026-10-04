@@ -5,8 +5,8 @@ import { verifySignedData } from './crypto';
 import { ConnectorState, IConnectorState } from './models';
 
 /**
- * Licence enforcement. A store that has ever been connected to InvyoX (or any store when
- * INVYOX_LICENCE_REQUIRED=true) runs only while it holds a valid licence lease signed by InvyoX and
+ * Licence enforcement (strict by default). Every installation runs only while it holds a valid
+ * licence lease signed by InvyoX — obtained by claiming its Software ID in setup — and
  * InvyoX has not disabled it. Otherwise every API except sign-in and Support is refused, so the owner
  * can still reach InvyoX to sort it out.
  *
@@ -28,7 +28,9 @@ export interface LicenceView {
 const CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 const CACHE_MS = 10_000;
 
-const envRequired = () => process.env.INVYOX_LICENCE_REQUIRED === 'true';
+// Development only: INVYOX_LICENCE_REQUIRED=false runs an install without InvyoX
+const envRequired = () => process.env.INVYOX_LICENCE_REQUIRED !== 'false';
+export const licenceRequiredByConfig = envRequired;
 
 /** Signed by the pinned InvyoX key, for this store, the right kind. (Expiry is checked separately.) */
 export const licenceValidFor = (st: Pick<IConnectorState, 'cloud_public_key' | 'store_id'>, licence: any): boolean => {
@@ -45,7 +47,7 @@ const MESSAGES: Record<SuspensionReason, (st: IConnectorState) => string> = {
   licence_expired: () => "This store hasn't been able to check in with InvyoX for too long, so InVenTO is locked. Connect this computer to the internet — it unlocks automatically after the next check-in.",
   licence_invalid: () => "InVenTO's licence could not be verified. Please contact InvyoX support.",
   clock: () => "This computer's date and time look wrong (earlier than InVenTO last saw). Correct the clock, then reopen InVenTO.",
-  not_activated: () => 'InVenTO needs to be activated. The owner can enter the InvyoX activation code on the Support page.',
+  not_activated: () => 'InVenTO is not activated yet. The owner enters the Software ID from InvyoX in Support → Licence & activation.',
 };
 
 export const evaluate = (st: IConnectorState | null, now = Date.now()): LicenceView => {
@@ -99,7 +101,8 @@ export const resetLicenceCache = () => { cache = null; };
 
 // Still reachable while suspended: sign-in, branding for the login screen, the app shell's settings,
 // and Support so the owner can contact InvyoX (and enter an activation code).
-const OPEN_PATHS = ['/health', '/auth/', '/settings/public', '/support'];
+// …and first-run setup, which is where the Software ID is claimed.
+const OPEN_PATHS = ['/health', '/auth/', '/settings/public', '/settings/setup', '/support'];
 
 /** Refuse all other API calls while the store is suspended. Mount on /api before the routes. */
 export const licenceGate = async (req: Request, res: Response, next: NextFunction) => {

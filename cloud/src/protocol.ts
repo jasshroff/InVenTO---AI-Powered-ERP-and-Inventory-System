@@ -92,6 +92,14 @@ export interface CommandEnvelope {
 }
 
 /**
+ * Software ID: the short ID every store is issued by InvyoX Cloud, which owners read out to support
+ * and support types into the console search — two fixed letters + five digits, e.g. IX48213.
+ */
+export const SOFTWARE_ID_RE = /^[A-Z]{2}\d{5}$/;
+/** "ix 48213", "IX-48213" → "IX48213". */
+export const normalizeSoftwareId = (id: unknown) => String(id ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+/**
  * Licence lease. InvyoX Cloud signs one on every successful check-in; a store that has ever been
  * connected needs a valid, unexpired licence to run (Support and sign-in stay available).
  * `kind` keeps licences, plugin packages and commands from ever being mistaken for each other.

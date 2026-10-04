@@ -20,6 +20,7 @@ import { invalidateSettings, getSettings } from '../src/utils/settings';
 import { supportPreferencesOf } from '../src/utils/storeConfig';
 import supportRoutes from '../src/routes/support';
 import pluginRoutes from '../src/routes/plugins';
+import settingsRoutes from '../src/routes/settings';
 import { configureConnector, heartbeat, getState } from '../src/support/connector';
 import { licenceGate, resetLicenceCache } from '../src/support/licence';
 import { AuditEvent, Outbox, RemoteCommand, SupportSession } from '../src/support/models';
@@ -58,7 +59,7 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     mongo = await startMongo();
     await mongoose.connect(mongo.uri('invento_store_e2e'));
     cloudConn = await cloudMongoose.createConnection(mongo.uri('invyox_cloud_e2e')).asPromise();
-    const built = await createCloudApp({ conn: cloudConn, jwtSecret: 'e2e', heartbeatIntervalS: 60, activePollS: 2, requireEnrollment: false });
+    const built = await createCloudApp({ conn: cloudConn, jwtSecret: 'e2e', heartbeatIntervalS: 60, activePollS: 2, requireSoftwareId: false });
     cloud = built.ctx;
     cloudServer = built.app.listen(0);
     cloudBase = `http://127.0.0.1:${(cloudServer.address() as any).port}`;
@@ -79,6 +80,7 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     app.use('/api', licenceGate);
     app.use('/api/support', supportRoutes);
     app.use('/api/plugins', pluginRoutes);
+    app.use('/api/settings', settingsRoutes);
     app.get('/api/inventory', (_req, res) => { res.json({ items: [] }); });   // stands in for the ERP
     storeServer = app.listen(0);
     storeBase = `http://127.0.0.1:${(storeServer.address() as any).port}/api/support`;
@@ -103,12 +105,15 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     assert.equal(hb.ok, true, hb.error);
     const st = await getState();
     assert.match(st.store_id, /^st_/);
+    assert.match(st.software_id, /^IX\d{5}$/, 'the store knows its Software ID');
     storeId = st.store_id;
+    assert.equal((await console_('GET', `/stores/${st.software_id}`)).body.store.store_id, storeId, 'support finds it by Software ID');
 
     const status = await owner('GET', '/status');
     assert.equal(status.body.connector.status, 'active');
     assert.equal(status.body.connector.online, true);
     assert.equal(status.body.connector.cloud_key_pinned_by_config, true);
+    assert.equal(status.body.connector.software_id, st.software_id, 'shown to the owner');
 
     const stores = await console_('GET', '/stores');
     const listed = stores.body.stores.find((x: any) => x.store_id === storeId);
@@ -261,35 +266,33 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     await mongoose.connection.collection('support_connector').updateOne({ key: 'connector' }, { $set: { cloud_public_key: st.cloud_public_key } });
   });
 
-  test('8. a new install with enrollment required connects once the owner enters an activation code', async () => {
+  test('8. an older install without a Software ID is locked until the owner enters one InvyoX issued', async () => {
     const meta = await json(`${cloudBase}/v1/meta`);
     configureConnector({ cloudUrl: cloudBase, pinnedPublicKey: meta.body.cloud_public_key, timeoutMs: 3000 });
     await mongoose.connection.collection('support_connector').deleteMany({});   // brand-new installation identity
-    cloud.requireEnrollment = true;
+    cloud.requireSoftwareId = true;
     try {
       const hb = await heartbeat();
       assert.equal(hb.ok, false);
-      assert.equal(hb.error, 'enrollment_required');
+      assert.equal(hb.error, 'software_id_required');
+      assert.equal(await erp(), 423, 'strict: no Software ID, no use');
       const status = await owner('GET', '/status');
-      assert.equal(status.body.connector.needs_enrollment, true);
-      assert.equal(status.body.connector.status, 'unregistered');
+      assert.equal(status.body.connector.needs_software_id, true);
+      assert.equal(status.body.connector.licence.reason, 'not_activated');
 
-      const wrong = await owner('POST', '/enroll', { code: 'AAAA-BBBB-CCCC' });
-      assert.equal(wrong.status, 403);
-      assert.equal((await getState()).enrollment_code, '', 'a wrong code is not kept');
-
-      const issued = await console_('POST', '/enrollments', { label: 'Shree Gopal Jewellers', plan: 'starter' }, adminToken);
-      const ok = await owner('POST', '/enroll', { code: issued.body.code });
+      assert.equal((await owner('POST', '/enroll', { code: 'IX00000', pin: '123456' })).status, 403);
+      const issued = await console_('POST', '/software-ids', { business_name: 'Shree Gopal Jewellers', plan: 'starter' }, adminToken);
+      assert.equal((await owner('POST', '/enroll', { code: issued.body.store.software_id })).status, 400, 'the PIN is required');
+      const ok = await owner('POST', '/enroll', { code: issued.body.store.software_id, pin: issued.body.pin });
       assert.equal(ok.status, 200, JSON.stringify(ok.body));
-      assert.equal(ok.body.connector.needs_enrollment, false);
-      const st = await getState();
-      assert.match(st.store_id, /^st_/);
-      assert.equal(st.enrollment_code, '', 'the code is forgotten once activated');
-      assert.equal((await console_('GET', `/stores/${st.store_id}`)).body.store.plan, 'starter');
-      assert.ok(await AuditEvent.exists({ action: 'connector.enrolled' }));
+      assert.equal(ok.body.connector.software_id, issued.body.store.software_id);
+      assert.equal(ok.body.connector.needs_software_id, false);
+      assert.equal(ok.body.connector.plan, 'starter');
+      assert.ok(await AuditEvent.exists({ action: 'connector.software_id_claimed' }));
+      assert.equal(await erp(), 200);
       assert.equal((await heartbeat()).ok, true);
     } finally {
-      cloud.requireEnrollment = false;
+      cloud.requireSoftwareId = false;
     }
   });
 
@@ -380,6 +383,70 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     const widgets = await json(`${storeBase.replace('/support', '/plugins')}/widgets`, 'GET', undefined, ownerToken);
     assert.equal(widgets.status, 200, JSON.stringify(widgets.body));
     assert.equal(widgets.body.widgets[0].value, 10.5);
+  });
+
+  test('13. the owner can enter a new activation code on a store that is already connected', async () => {
+    const before = (await owner('GET', '/status')).body.connector;
+    assert.equal(before.activated, true);
+    const issued = await console_('POST', '/enrollments', { label: 'Upgrade', plan: 'enterprise' }, adminToken);
+    const wrong = await owner('POST', '/enroll', { code: 'AAAA-BBBB-CCCC' });
+    assert.equal(wrong.status, 403);
+    const ok = await owner('POST', '/enroll', { code: issued.body.code });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(ok.body.connector.plan, 'enterprise');
+    assert.equal(ok.body.connector.store_id, before.store_id, 'same store, new plan');
+    assert.equal((await console_('GET', `/stores/${before.store_id}`)).body.store.plan, 'enterprise');
+    const ev = (await owner('GET', '/audit')).body.events.find((e: any) => e.action === 'connector.code_applied');
+    assert.equal(ev.new_value.plan, 'enterprise');
+    assert.equal(await erp(), 200);
+  });
+
+  test('14. fresh install: setup needs the issued Software ID first, then the required permissions', async () => {
+    const settingsBase = storeBase.replace('/support', '/settings');
+    // A brand-new computer: nothing set up, no users, no InvyoX identity
+    await mongoose.connection.collection('support_connector').deleteMany({});
+    await Settings.deleteMany({});
+    await User.deleteMany({});
+    invalidateSettings();
+    resetLicenceCache();
+    cloud.requireSoftwareId = true;
+    try {
+      const pub = await json(`${settingsBase}/public`);
+      assert.equal(pub.body.suspension.reason, 'not_activated');
+      const setup = {
+        business_type: 'jewellery', business_name: 'Navrang Jewellers', phone: '9876501234', address_line1: 'MG Road', city: 'Indore', state: 'Madhya Pradesh', pincode: '452001',
+        admin: { full_name: 'Navrang Owner', email: 'owner@navrang.test', password: 'very-secret-1' },
+        consents: { cloud_connection: true, licence_terms: true, diagnostics: false, addons: true, camera: 'granted', microphone: 'denied' },
+      };
+      const early = await json(`${settingsBase}/setup`, 'POST', setup);
+      assert.equal(early.status, 400);
+      assert.equal(early.body.code, 'software_id_required', 'setup cannot finish before the Software ID');
+
+      assert.equal((await json(`${settingsBase}/setup/software-id`, 'POST', { software_id: 'IX1', pin: '123456' })).status, 400);
+      assert.equal((await json(`${settingsBase}/setup/software-id`, 'POST', { software_id: 'IX00000', pin: '123456' })).status, 403);
+      const issued = await console_('POST', '/software-ids', { business_name: 'Navrang Jewellers', city: 'Indore', plan: 'pro' }, adminToken);
+      assert.equal((await json(`${settingsBase}/setup/software-id`, 'POST', { software_id: issued.body.store.software_id })).body.code, 'invalid_pin', 'setup asks for the PIN too');
+      const claim = await json(`${settingsBase}/setup/software-id`, 'POST', { software_id: issued.body.store.software_id, pin: issued.body.pin });
+      assert.equal(claim.status, 200, JSON.stringify(claim.body));
+      assert.equal(claim.body.issued_for.business_name, 'Navrang Jewellers');
+      assert.equal((await json(`${settingsBase}/public`)).body.software_id, issued.body.store.software_id, 'remembered if the wizard reloads');
+
+      const noConsent = await json(`${settingsBase}/setup`, 'POST', { ...setup, consents: { cloud_connection: true } });
+      assert.equal(noConsent.body.code, 'consent_required');
+      const done = await json(`${settingsBase}/setup`, 'POST', setup);
+      assert.equal(done.status, 201, JSON.stringify(done.body));
+      const saved = (await Settings.findOne({ key: 'store' }).lean() as any).consents;
+      assert.equal(saved.diagnostics, false);
+      assert.equal(saved.camera, 'granted');
+      assert.equal(saved.accepted_by, 'owner@navrang.test');
+      assert.ok(saved.accepted_at);
+      assert.equal(await erp(), 200, 'activated store works');
+      const store = (await console_('GET', `/stores/${issued.body.store.software_id}`)).body.store;
+      assert.equal(store.waiting_for_setup, false);
+      assert.equal(store.plan, 'pro');
+    } finally {
+      cloud.requireSoftwareId = false;
+    }
   });
 
   test('the protocol file is identical on both sides', () => {

@@ -8,7 +8,7 @@ import type { RootState } from './store';
 import { useAppDispatch } from './store';
 import { logout, updateUser } from './store/slices/authSlice';
 import { useCan, useModules, useSettingsLoader } from './hooks/useSettings';
-import { authAPI } from './services/api';
+import { authAPI, settingsAPI } from './services/api';
 import { useLiveConnection } from './hooks/useLive';
 import { applyTheme } from './utils/theme';
 
@@ -105,24 +105,28 @@ const BootGate = ({ children }: { children: ReactNode }) => {
  */
 const SuspensionGate = ({ children }: { children: ReactNode }) => {
   const suspension = useSelector((s: RootState) => s.settings.suspension);
+  const softwareId = useSelector((s: RootState) => s.settings.softwareId);
+  const setupDone = useSelector((s: RootState) => s.settings.public?.setup_completed);
   const { isAuthenticated, user } = useSelector((s: RootState) => s.auth);
   const location = useLocation();
   const navigate = useNavigate();
   const dispatch = useAppDispatch();
   const { loadPublic } = useSettingsLoader();
-  if (!suspension || ['/login', '/support'].includes(location.pathname)) return <>{children}</>;
+  // Before setup, the wizard itself activates the store (Software ID is its first step)
+  if (!suspension || !setupDone || ['/login', '/support', '/setup'].includes(location.pathname)) return <>{children}</>;
   const canContact = isAuthenticated && (user?.role === 'admin' || user?.role === 'manager');
   return (
     <FullScreen>
       <div className="empty-state" style={{ maxWidth: 520 }}>
         <ShieldOff className="empty-icon" />
         <h3>InVenTO is locked for this store</h3>
-        <p style={{ marginBottom: 16 }}>{suspension.message}</p>
+        <p style={{ marginBottom: softwareId ? 8 : 16 }}>{suspension.message}</p>
+        {softwareId && <p style={{ marginBottom: 16 }}>Software ID <strong className="software-id">{softwareId}</strong> — quote it when you contact InvyoX.</p>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
           {canContact
-            ? <button className="btn btn-primary" onClick={() => navigate('/support')}><LifeBuoy size={16} /> Contact InvyoX support</button>
+            ? <button className="btn btn-primary" onClick={() => navigate(suspension.reason === 'not_activated' ? '/support?tab=licence' : '/support')}><LifeBuoy size={16} /> {suspension.reason === 'not_activated' ? 'Enter Software ID' : 'Contact InvyoX support'}</button>
             : !isAuthenticated && <button className="btn btn-primary" onClick={() => navigate('/login')}>Owner sign-in</button>}
-          <button className="btn btn-secondary" onClick={loadPublic}><RefreshCw size={16} /> Check again</button>
+          <button className="btn btn-secondary" onClick={() => { settingsAPI.recheck().catch(() => undefined).finally(loadPublic); }}><RefreshCw size={16} /> Check again</button>
           {isAuthenticated && <button className="btn btn-ghost" onClick={() => dispatch(logout())}><LogOut size={16} /> Sign out</button>}
         </div>
       </div>

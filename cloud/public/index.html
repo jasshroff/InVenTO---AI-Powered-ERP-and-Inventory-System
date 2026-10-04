@@ -31,6 +31,9 @@
   .msg.owner { border-left:3px solid var(--accent); } .msg.agent { border-left:3px solid var(--ok); } .msg.ai { border-left:3px solid var(--muted); }
   .meta { font-size:12px; color:var(--muted); }
   code { font-family: ui-monospace, Menlo, monospace; font-size:12px; }
+  .sid { font-family: ui-monospace, Menlo, monospace; letter-spacing:.08em; }
+  .facts { display:grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap:10px; }
+  .fact { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
   #login { max-width:360px; margin:12vh auto; } #login input { width:100%; margin:6px 0; }
   #toast { position:fixed; bottom:20px; right:20px; padding:10px 14px; border-radius:10px; background:var(--text); color:var(--bg); display:none; max-width:420px; }
   .hidden { display:none !important; }
@@ -52,8 +55,9 @@
       <button class="tab" data-view="session">Support session</button>
       <button class="tab" data-view="audit">Audit</button>
       <button class="tab" data-view="plugins">Add-ons</button>
-      <button class="tab admin-only" data-view="enroll">Activation codes</button>
+      <button class="tab admin-only" data-view="enroll">Plan codes</button>
     </nav>
+    <input id="globalSearch" placeholder="Software ID…" title="Type a Software ID (e.g. IX48213) and press Enter" style="width:150px;font-family:ui-monospace,Menlo,monospace;letter-spacing:.06em">
     <span id="who" class="muted"></span><button id="logout">Sign out</button>
   </header>
   <main id="view"></main>
@@ -114,6 +118,7 @@ async function boot() {
 }
 
 function show(view, arg) {
+  if (view !== 'stores') lastIssued = null;
   state.view = view;
   document.querySelectorAll('button.tab').forEach(b => b.classList.toggle('active', b.dataset.view === view));
   const main = $('#view'); main.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
@@ -122,62 +127,176 @@ function show(view, arg) {
 }
 
 // ───────────── stores ─────────────
+const SOFTWARE_ID_RE = /^[A-Z]{2}\d{5}$/;
+const normalizeSoftwareId = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+let storeSearch = '';
+
+/** Find a store from anywhere: a full Software ID opens it, anything else lists matches. */
+function findStore(text) {
+  storeSearch = String(text || '').trim();
+  const sid = normalizeSoftwareId(storeSearch);
+  if (SOFTWARE_ID_RE.test(sid)) {
+    api('GET', `/stores/${sid}`).then(r => show('store', r.store.store_id)).catch(() => { toast(`No store with Software ID ${sid}`, true); show('stores'); });
+    return;
+  }
+  show('stores');
+}
+$('#globalSearch').addEventListener('keydown', e => { if (e.key === 'Enter') { findStore(e.target.value); e.target.select(); } });
+
+const titleCase = v => String(v || '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+const osName = p => ({ darwin: 'Mac', win32: 'Windows', linux: 'Linux' })[String(p || '').split('-')[0]] || (p || 'Unknown');
+const duration = sec => { const m = Math.round((sec || 0) / 60); return m < 60 ? `${m} min` : m < 2880 ? `${Math.round(m / 60)} hours` : `${Math.round(m / 1440)} days`; };
+
+/** One plain status for a store. */
+function storeStatus(s) {
+  if (s.waiting_for_setup) return s.setup_window_expired ? pill('setup window expired', 'bad') : pill('waiting for setup', 'warn');
+  if (s.status === 'disabled') return pill('disabled', 'bad');
+  return pill(s.online ? 'online' : 'offline', s.online ? 'ok' : 'muted');
+}
+
+let lastIssued = null;   // { store, pin } — shown again after the list refreshes
+
+/** The Software ID + PIN card the team reads out / sends to the owner. The PIN is shown only now. */
+function credentialsCard(st, pin, intro) {
+  const both = `Software ID: ${st.software_id}  PIN: ${pin}`;
+  return h('div', { class: 'msg agent' },
+    h('div', { class: 'meta' }, intro),
+    h('div', { class: 'row', style: 'gap:28px;margin:6px 0' },
+      h('div', {}, h('div', { class: 'meta' }, 'Software ID'), h('div', { class: 'sid', style: 'font-size:30px;font-weight:700' }, st.software_id)),
+      h('div', {}, h('div', { class: 'meta' }, 'PIN'), h('div', { class: 'sid', style: 'font-size:30px;font-weight:700;letter-spacing:.25em' }, pin))),
+    h('div', { class: 'row' },
+      h('button', { onclick: () => { navigator.clipboard?.writeText(both); toast('Copied ID and PIN'); } }, 'Copy both'),
+      h('span', { class: 'meta' }, `The PIN is shown only now. Must be set up by ${when(st.claim_expires_at)} · works on one computer only`)));
+}
+
+function issuePanel() {
+  const name = h('input', { placeholder: 'Store name, e.g. Aurum Jewellers', style: 'flex:1;min-width:220px' });
+  const city = h('input', { placeholder: 'City' });
+  const plan = h('select', {}, ['trial', 'starter', 'pro', 'enterprise'].map(p => h('option', { value: p }, titleCase(p))));
+  const days = h('input', { type: 'number', min: 1, max: 90, value: 30, style: 'width:80px' });
+  const notes = h('input', { placeholder: 'Internal note (optional), e.g. phone / deal', style: 'flex:1;min-width:220px' });
+  const result = h('div');
+  if (lastIssued) result.replaceChildren(credentialsCard(lastIssued.store, lastIssued.pin, `For ${lastIssued.store.business_name} — give both to the owner. They enter them as the first step of setup.`));
+  const issue = async () => {
+    try {
+      const r = await api('POST', '/software-ids', { business_name: name.value, city: city.value, plan: plan.value, setup_within_days: Number(days.value), notes: notes.value });
+      lastIssued = { store: r.store, pin: r.pin };
+      storeSearch = '';
+      show('stores');   // refresh the list (the new ID appears as "waiting for setup")
+    } catch (e) { toast(e.message, true); }
+  };
+  return h('div', { class: 'panel' },
+    h('h2', {}, 'Issue a Software ID'),
+    h('p', { class: 'muted' }, 'Every new store needs one. You get a Software ID and a 6-digit PIN; InVenTO setup will not continue until the owner enters both.'),
+    h('div', { class: 'row' }, name, city),
+    h('div', { class: 'row' }, 'Plan', plan, 'Set up within', days, 'days', notes),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: issue }, 'Issue Software ID')),
+    result);
+}
+
 async function viewStores(main) {
-  const { stores } = await api('GET', '/stores');
-  main.replaceChildren(h('div', { class: 'panel' },
-    h('h2', {}, `Connected stores (${stores.length})`),
-    h('table', {}, h('thead', {}, h('tr', {}, ['Store', 'Type', 'Status', 'Last seen', 'App', 'Database'].map(x => h('th', {}, x)))),
+  const { stores } = await api('GET', `/stores${storeSearch ? `?q=${encodeURIComponent(storeSearch)}` : ''}`);
+  const search = h('input', { placeholder: 'Search by Software ID (e.g. IX48213) or store name', value: storeSearch, style: 'flex:1;min-width:260px;font-size:16px;padding:10px 14px', autofocus: true });
+  search.addEventListener('keydown', e => { if (e.key === 'Enter') findStore(search.value); });
+  const kids = [h('div', { class: 'panel' },
+    h('div', { class: 'row' }, search, h('button', { class: 'primary', onclick: () => findStore(search.value) }, 'Search'), storeSearch ? h('button', { onclick: () => { storeSearch = ''; show('stores'); } }, 'Clear') : null),
+    h('h2', {}, storeSearch ? `Stores matching “${storeSearch}” (${stores.length})` : `Stores (${stores.length})`),
+    stores.length ? h('table', {}, h('thead', {}, h('tr', {}, ['Software ID', 'Store', 'Status', 'Plan', 'Last seen'].map(x => h('th', {}, x)))),
       h('tbody', {}, stores.map(s => h('tr', { class: 'click', onclick: () => show('store', s.store_id) },
-        h('td', {}, h('strong', {}, s.business_name || '(unnamed)'), h('div', { class: 'meta' }, [s.city, s.state].filter(Boolean).join(', '), ' · ', h('code', {}, s.store_id))),
-        h('td', {}, s.business_type || '—'),
-        h('td', {}, s.status === 'disabled' ? pill('disabled', 'bad') : pill(s.online ? 'online' : 'offline', s.online ? 'ok' : 'muted')),
-        h('td', {}, ago(s.last_seen_at)),
-        h('td', {}, `${s.app_version || '—'} · ${s.platform || ''}`),
-        h('td', {}, s.health?.database || '—'),
-      )))),
-  ));
+        h('td', {}, h('strong', { class: 'sid' }, s.software_id || '—')),
+        h('td', {}, h('strong', {}, s.business_name || '(unnamed)'), [s.city, s.state].filter(Boolean).length ? h('div', { class: 'meta' }, [s.city, s.state].filter(Boolean).join(', ')) : null),
+        h('td', {}, storeStatus(s)),
+        h('td', {}, titleCase(s.plan)),
+        h('td', {}, s.waiting_for_setup ? '—' : ago(s.last_seen_at)),
+      )))) : h('p', { class: 'muted' }, 'No stores found.'),
+  )];
+  if (state.agent.role === 'admin') kids.unshift(issuePanel());
+  main.replaceChildren(...kids);
 }
 
 async function viewStore(main, id) {
   const d = await api('GET', `/stores/${encodeURIComponent(id)}`);
   const s = d.store; const admin = state.agent.role === 'admin';
-  const act = async (path, body, msg) => { try { await api('POST', `/stores/${encodeURIComponent(id)}/${path}`, body); toast(msg); show('store', id); } catch (e) { toast(e.message, true); } };
-  main.replaceChildren(
-    h('div', { class: 'panel' },
-      h('div', { class: 'row' }, h('button', { onclick: () => show('stores') }, '← Stores')),
-      h('h2', {}, s.business_name || '(unnamed)', ' ', s.status === 'disabled' ? pill('disabled', 'bad') : pill(s.online ? 'online' : 'offline', s.online ? 'ok' : 'muted')),
-      h('div', { class: 'meta' }, h('code', {}, s.store_id), ` · ${s.business_type} · plan ${s.plan} · registered ${when(s.registered_at)} · last seen ${ago(s.last_seen_at)}`),
-      s.disabled_reason ? h('p', { class: 'bad' }, `Disabled: ${s.disabled_reason}`) : null,
-      h('h3', {}, 'Health (safe fields only)'),
-      h('table', {}, h('tbody', {}, Object.entries(s.health || {}).map(([k, v]) => h('tr', {}, h('th', {}, k), h('td', {}, v === null || v === undefined || v === '' ? '—' : String(v)))))),
+  id = s.store_id;
+  const act = async (path, body, msg, after) => { try { await api('POST', `/stores/${encodeURIComponent(id)}/${path}`, body); toast(msg); after ? after() : show('store', id); } catch (e) { toast(e.message, true); } };
+  const hth = s.health || {};
+  const healthy = hth.backend === 'ok' && hth.database === 'connected';
+  const fact = (label, value, cls) => h('div', { class: 'fact' }, h('div', { class: 'meta' }, label), h('div', { class: cls || '' }, value));
+  const header = h('div', { class: 'panel' },
+    h('div', { class: 'row' }, h('button', { onclick: () => show('stores') }, '← Stores')),
+    h('h2', {}, h('span', { class: 'sid' }, s.software_id || ''), '  ', s.business_name || '(unnamed)', ' ', storeStatus(s)),
+    h('div', { class: 'meta' }, [titleCase(s.business_type), [s.city, s.state].filter(Boolean).join(', '), `Plan ${titleCase(s.plan)}`,
+      s.claimed_at || s.registered_at ? `Set up ${when(s.claimed_at || s.registered_at)}` : null, s.waiting_for_setup ? null : `Last seen ${ago(s.last_seen_at)}`].filter(Boolean).join(' · ')),
+    s.disabled_reason ? h('p', { class: 'bad' }, `Disabled: ${s.disabled_reason}`) : null);
+
+  // Actions that return a new PIN show it once, on this page
+  const withPin = (path, body, intro) => async () => {
+    try {
+      const r = await api('POST', `/stores/${encodeURIComponent(id)}/${path}`, body);
+      await viewStore(main, id);
+      main.prepend(h('div', { class: 'panel' }, credentialsCard(r.store, r.pin, intro)));
+    } catch (e) { toast(e.message, true); }
+  };
+
+  if (s.waiting_for_setup) {
+    header.append(
+      h('div', { class: 'msg agent', style: 'margin-top:12px' },
+        h('div', {}, s.setup_window_expired ? 'The setup window has run out — reopen it to let the owner set up.' : 'Waiting for the owner to install InVenTO and enter this Software ID and PIN.'),
+        h('div', { class: 'meta' }, `Issued ${when(s.issued_at)} by ${s.issued_by?.name || '—'} · must be set up by ${when(s.claim_expires_at)}${s.issue_notes ? ` · ${s.issue_notes}` : ''}`),
+        s.pin_locked ? h('div', { class: 'bad', style: 'margin-top:6px' }, 'Locked after 5 wrong PINs. Generate a new PIN and give it to the owner.') : null,
+        !s.has_pin && !s.pin_locked ? h('div', { class: 'warn', style: 'margin-top:6px' }, 'This ID has no PIN yet (issued before PINs). Generate one to let the owner set up.') : null),
       admin ? h('div', { class: 'row' },
-        s.status === 'disabled'
-          ? h('button', { onclick: () => act('enable', {}, 'Store enabled') }, 'Enable store')
-          : h('button', { class: 'danger', onclick: () => {
-            const reason = prompt('Disable this store? Its InVenTO software locks within minutes — only sign-in and Support keep working — until you enable it again.\n\nReason (shown to the owner):');
-            if (reason) act('disable', { reason }, 'Store disabled — it locks at its next check-in');
-          } }, 'Disable store (locks its software)'),
-        h('button', { onclick: () => confirm('Invalidate this store\'s connector token? It re-registers automatically with its device key.') && act('rotate-credentials', {}, 'Credentials rotated') }, 'Rotate connector credentials'),
-      ) : null,
-    ),
+        h('button', { class: s.pin_locked || !s.has_pin ? 'primary' : '', onclick: withPin('reset-pin', {}, `New PIN for ${s.business_name} — the old PIN no longer works.`) }, s.has_pin && !s.pin_locked ? 'Reset PIN' : 'Generate new PIN'),
+        h('button', { onclick: withPin('reopen-setup', { setup_within_days: 30 }, `Setup window reopened for 30 days — give the owner this new PIN.`) }, s.setup_window_expired ? 'Reopen setup window' : 'Extend setup window'),
+        h('button', { class: 'danger', onclick: () => confirm(`Cancel Software ID ${s.software_id}? It can no longer be used.`) && act('cancel-issue', {}, 'Software ID cancelled', () => show('stores')) }, 'Cancel this Software ID')) : null);
+    main.replaceChildren(header);
+    return;
+  }
+
+  header.append(
+    h('h3', {}, 'Health'),
+    h('div', { class: 'facts' },
+      fact('Software', healthy ? 'Running normally' : hth.database && hth.database !== 'connected' ? 'Problem — database not connected' : 'Unknown', healthy ? 'ok' : 'bad'),
+      fact('Running for', hth.uptime_s ? duration(hth.uptime_s) : '—'),
+      fact('Waiting to send', `${hth.queued_events || 0} message${hth.queued_events === 1 ? '' : 's'}`),
+      fact('Missed check-ins', String(hth.missed_heartbeats || 0), hth.missed_heartbeats ? 'warn' : ''),
+      fact('App version', s.app_version ? `${s.app_version} on ${osName(s.platform)}` : '—'),
+      fact('Last error', hth.last_error || 'None', hth.last_error ? 'bad' : '')),
+    admin ? h('div', { class: 'row', style: 'margin-top:12px' },
+      s.status === 'disabled'
+        ? h('button', { onclick: () => act('enable', {}, 'Store enabled') }, 'Enable store')
+        : h('button', { class: 'danger', onclick: () => {
+          const reason = prompt('Disable this store? Its InVenTO software locks within minutes — only sign-in and Support keep working — until you enable it again.\n\nReason (shown to the owner):');
+          if (reason) act('disable', { reason }, 'Store disabled — it locks at its next check-in');
+        } }, 'Disable store (locks its software)'),
+      h('button', { onclick: () => confirm(`Allow ${s.software_id} to be set up on a new computer?\n\nUse this when the owner reinstalls or replaces their computer. The current installation stops working; the owner enters the same Software ID with a new PIN in setup on the new one (within 7 days).`) && withPin('reopen-setup', { setup_within_days: 7 }, 'The owner can now set up on a new computer — give them the Software ID and this new PIN.')() }, 'Allow setup on a new computer'),
+    ) : null);
+
+  const label = type => state.meta.commands[type]?.label || titleCase(type);
+  const scopeShort = sc => (state.meta.scopes[sc] || sc).split(' (')[0];
+  main.replaceChildren(
+    header,
     h('div', { class: 'grid' },
-      h('div', { class: 'panel' }, h('h3', {}, 'Devices'),
-        h('table', {}, h('tbody', {}, d.devices.map(x => h('tr', {}, h('td', {}, h('code', {}, x.device_id)), h('td', {}, `${x.platform} · ${x.app_version}`), h('td', {}, ago(x.last_seen_at))))))),
       h('div', { class: 'panel' }, h('h3', {}, 'Tickets'),
-        h('table', {}, h('tbody', {}, d.tickets.map(t => h('tr', { class: 'click', onclick: () => show('ticket', t.ticket_id) }, h('td', {}, `#${t.number}`), h('td', {}, t.subject), h('td', {}, pill(t.status, statusCls(t.status))))))))),
+        d.tickets.length ? h('table', {}, h('tbody', {}, d.tickets.map(t => h('tr', { class: 'click', onclick: () => show('ticket', t.ticket_id) }, h('td', {}, `#${t.number}`), h('td', {}, t.subject), h('td', {}, pill(titleCase(t.status), statusCls(t.status)))))))
+          : h('p', { class: 'muted' }, 'No tickets.')),
+      h('div', { class: 'panel' }, h('h3', {}, 'Computers'),
+        h('table', {}, h('tbody', {}, d.devices.map((x, i) => h('tr', {}, h('td', {}, `Computer ${i + 1}`), h('td', {}, `${osName(x.platform)} · app ${x.app_version}`), h('td', {}, `seen ${ago(x.last_seen_at)}`))))))),
     h('div', { class: 'grid' },
       h('div', { class: 'panel' }, h('h3', {}, 'Support sessions'),
-        h('table', {}, h('tbody', {}, d.sessions.map(x => h('tr', {}, h('td', {}, when(x.createdAt)), h('td', {}, x.scopes.join(', ')), h('td', {}, x.redeemed_by?.name || '—'), h('td', {}, pill(x.status, statusCls(x.status)))))))),
-      h('div', { class: 'panel' }, h('h3', {}, 'Remote commands'),
-        h('table', {}, h('tbody', {}, d.commands.map(c => h('tr', {}, h('td', {}, when(c.createdAt)), h('td', {}, c.type), h('td', {}, c.issued_by?.name), h('td', {}, pill(c.status, statusCls(c.status)), c.failure?.code ? h('div', { class: 'meta' }, c.failure.code) : null))))))),
-    h('div', { class: 'panel' }, h('h3', {}, 'Installed add-ons'),
-      d.plugins.length ? h('table', {}, h('tbody', {}, d.plugins.map(x => h('tr', {}, h('td', {}, h('code', {}, x.plugin_id)), h('td', {}, x.version), h('td', { class: 'meta' }, `since ${when(x.updatedAt)}`)))))
-        : h('p', { class: 'muted' }, 'None. Build one under Add-ons, then install it from a support session that includes "Install or remove add-on features".')),
-    h('div', { class: 'panel' }, h('h3', {}, 'Diagnostic reports'),
-      d.diagnostics.length ? h('table', {}, h('tbody', {}, d.diagnostics.map(x => h('tr', { class: 'click', onclick: () => show('diagnostic', x.bundle_id) },
-        h('td', {}, when(x.createdAt)), h('td', {}, x.requested_by?.name || '—'), h('td', {}, x.sections.join(', ')),
-        h('td', {}, `${Math.ceil(x.size_bytes / 1024)} KB`), h('td', { class: 'meta' }, `deleted ${when(x.expires_at)}`)))))
-        : h('p', { class: 'muted' }, 'None yet. Request one from an active support session that includes Diagnostics.')),
+        d.sessions.length ? h('table', {}, h('tbody', {}, d.sessions.map(x => h('tr', {}, h('td', {}, when(x.createdAt)), h('td', {}, x.scopes.map(scopeShort).join(', ')), h('td', {}, x.redeemed_by?.name || '—'), h('td', {}, pill(x.status, statusCls(x.status)))))))
+          : h('p', { class: 'muted' }, 'None yet.')),
+      h('div', { class: 'panel' }, h('h3', {}, 'Changes made by support'),
+        d.commands.length ? h('table', {}, h('tbody', {}, d.commands.map(c => h('tr', {}, h('td', {}, when(c.createdAt)), h('td', {}, label(c.type)), h('td', {}, c.issued_by?.name), h('td', {}, pill(titleCase(c.status), statusCls(c.status)))))))
+          : h('p', { class: 'muted' }, 'None yet.'))),
+    h('div', { class: 'grid' },
+      h('div', { class: 'panel' }, h('h3', {}, 'Add-ons'),
+        d.plugins.length ? h('table', {}, h('tbody', {}, d.plugins.map(x => h('tr', {}, h('td', {}, titleCase(x.plugin_id.replace(/-/g, ' '))), h('td', {}, `v${x.version}`), h('td', { class: 'meta' }, `since ${when(x.updatedAt)}`)))))
+          : h('p', { class: 'muted' }, 'None installed.')),
+      h('div', { class: 'panel' }, h('h3', {}, 'Diagnostic reports'),
+        d.diagnostics.length ? h('table', {}, h('tbody', {}, d.diagnostics.map(x => h('tr', { class: 'click', onclick: () => show('diagnostic', x.bundle_id) },
+          h('td', {}, when(x.createdAt)), h('td', {}, x.requested_by?.name || '—'), h('td', { class: 'meta' }, `kept until ${when(x.expires_at)}`)))))
+          : h('p', { class: 'muted' }, 'None yet.'))),
   );
 }
 
@@ -205,10 +324,10 @@ async function viewTickets(main) {
       filter('status', ['open', 'in_progress', 'waiting_on_owner', 'resolved', 'closed']),
       filter('category', state.meta.ticket_categories),
       filter('severity', ['urgent', 'high', 'normal', 'low']),
-      text('business_type', 'Business type'), text('module', 'Module'), text('platform', 'Platform'), text('plan', 'Plan')),
-    h('table', {}, h('thead', {}, h('tr', {}, ['#', 'Subject', 'Store', 'Category', 'Module', 'Severity', 'Status', 'Activity'].map(x => h('th', {}, x)))),
+      text('software_id', 'Software ID'), text('business_type', 'Business type'), text('module', 'Module'), text('platform', 'Platform'), text('plan', 'Plan')),
+    h('table', {}, h('thead', {}, h('tr', {}, ['#', 'Subject', 'Software ID', 'Store', 'Category', 'Module', 'Severity', 'Status', 'Activity'].map(x => h('th', {}, x)))),
       h('tbody', {}, tickets.map(t => h('tr', { class: 'click', onclick: () => show('ticket', t.ticket_id) },
-        h('td', {}, t.number), h('td', {}, t.subject), h('td', {}, t.business_name || t.store_id), h('td', {}, t.category.replace(/_/g, ' ')),
+        h('td', {}, t.number), h('td', {}, t.subject), h('td', {}, h('span', { class: 'sid' }, t.software_id || '—')), h('td', {}, t.business_name || t.store_id), h('td', {}, t.category.replace(/_/g, ' ')),
         h('td', {}, t.module), h('td', {}, pill(t.severity, statusCls(t.severity))), h('td', {}, pill(t.status, statusCls(t.status))), h('td', {}, ago(t.last_activity_at)))))),
   ));
 }
@@ -220,7 +339,7 @@ async function viewTicket(main, id) {
   main.replaceChildren(h('div', { class: 'panel' },
     h('div', { class: 'row' }, h('button', { onclick: () => show('tickets') }, '← Tickets'), h('button', { onclick: () => show('store', t.store_id) }, 'Open store')),
     h('h2', {}, `#${t.number} ${t.subject}`),
-    h('div', { class: 'meta' }, `${t.category} · ${t.module} · ${t.severity} · ${t.business_type} · ${t.platform} · plan ${t.plan}`),
+    h('div', { class: 'meta' }, `${t.software_id ? `${t.software_id} · ` : ''}${t.business_name ? `${t.business_name} · ` : ''}${t.category} · ${t.module} · ${t.severity} · ${t.business_type} · ${t.platform} · plan ${t.plan}`),
     h('div', { class: 'meta' }, `Context: app ${t.context?.app_version || '—'}, page ${t.context?.page || '—'}`),
     t.messages.map(m => h('div', { class: `msg ${m.author.kind}` }, h('div', { class: 'meta' }, `${m.author.kind === 'ai' ? 'InvyoX AI' : m.author.name || m.author.kind} · ${when(m.at)}`), m.body)),
     reply,
@@ -296,7 +415,7 @@ async function viewSession(main) {
       } catch (e) { toast(e.message, true); }
     };
     kids.push(h('div', { class: 'panel' },
-      h('h2', {}, `Connected to ${store.store.business_name}`, ' ', pill('active', 'ok')),
+      h('h2', {}, `Connected to ${store.store.business_name} `, h('span', { class: 'sid' }, store.store.software_id || ''), ' ', pill('active', 'ok')),
       h('div', { class: 'meta' }, `Allowed: ${scopes.join(' · ')} · ends ${when(s.expires_at)}${s.reason ? ` · ${s.reason}` : ''}`),
       h('div', { class: 'row' }, h('button', { onclick: async () => { await api('POST', `/sessions/${encodeURIComponent(s.session_id)}/end`); state.session = null; toast('Session ended'); show('session'); } }, 'Leave session'),
         h('button', { onclick: () => show('store', s.store_id) }, 'Open store')),
@@ -353,8 +472,7 @@ async function viewAudit(main) {
 
 // ───────────── activation (enrollment) codes ─────────────
 async function viewEnroll(main) {
-  const { required } = await api('GET', '/enrollments');
-  const label = h('input', { placeholder: 'Who is it for? e.g. Aurum Jewellers, Jaipur', style: 'flex:1;min-width:240px' });
+    const label = h('input', { placeholder: 'Who is it for? e.g. Aurum Jewellers, Jaipur', style: 'flex:1;min-width:240px' });
   const plan = h('select', {}, ['trial', 'starter', 'pro', 'enterprise'].map(p => h('option', { value: p }, p)));
   const uses = h('input', { type: 'number', min: 0, max: 1000, value: 1, style: 'width:80px', title: '0 = unlimited' });
   const days = h('input', { type: 'number', min: 1, max: 365, value: 30, style: 'width:80px' });
@@ -363,9 +481,9 @@ async function viewEnroll(main) {
     try {
       const r = await api('POST', '/enrollments', { label: label.value, plan: plan.value, max_uses: Number(uses.value), expires_in_days: Number(days.value) });
       shown.replaceChildren(h('div', { class: 'msg agent' },
-        h('div', { class: 'meta' }, 'Give this code to the store owner. It is shown only once.'),
+        h('div', { class: 'meta' }, 'Give this plan code to the store owner. It is shown only once.'),
         h('div', { style: 'font:700 24px ui-monospace,Menlo,monospace;letter-spacing:.12em;margin:6px 0' }, r.code),
-        h('div', { class: 'meta' }, 'Owner enters it in InVenTO → Support (or sets INVYOX_ENROLLMENT_CODE).')));
+        h('div', { class: 'meta' }, 'Owner signs in to InVenTO → Support → Licence & activation → Enter a plan code.')));
       label.value = '';
       refreshList();
     } catch (e) { toast(e.message, true); }
@@ -386,10 +504,8 @@ async function viewEnroll(main) {
   };
   main.replaceChildren(
     h('div', { class: 'panel' },
-      h('h2', {}, 'Issue an activation code'),
-      h('p', { class: 'muted' }, required
-        ? 'New stores need one of these codes to connect. Already-connected stores never need it again.'
-        : 'Enrollment is currently NOT required on this cloud (INVYOX_REQUIRE_ENROLLMENT) — codes still set the store\'s plan.'),
+      h('h2', {}, 'Issue a plan code'),
+      h('p', { class: 'muted' }, 'For stores that are already set up: a plan code changes the store\'s plan (e.g. trial to pro) when the owner enters it in Support → Licence & activation. New stores get a Software ID instead (Stores → Issue a Software ID).'),
       h('div', { class: 'row' }, label, 'Plan', plan, 'Uses', uses, 'Valid days', days, h('button', { class: 'primary', onclick: create }, 'Create code')),
       shown),
     h('div', { class: 'panel' }, h('h2', {}, 'Codes'),

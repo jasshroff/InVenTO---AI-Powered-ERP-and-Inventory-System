@@ -1,6 +1,6 @@
 import Settings from '../models/Settings';
 import { getSettings, invalidateSettings } from '../utils/settings';
-import { sanitizeSupportPreferences, supportPreferencesOf } from '../utils/storeConfig';
+import { consentsOf, sanitizeConsents, sanitizeSupportPreferences, supportPreferencesOf } from '../utils/storeConfig';
 import { broadcastSystem } from '../utils/realtime';
 import { COMMAND_CATALOG, CommandEnvelope, CommandFailure, DIAGNOSTIC_SECTIONS, SupportScope } from './protocol';
 import { DiagnosticSection, collectDiagnostics } from './diagnostics';
@@ -87,6 +87,36 @@ registerHandler({
     return { value: sections, errors };
   },
   collect: (sections: DiagnosticSection[]) => collectDiagnostics(sections),
+});
+
+/** Scopes the owner can switch off for good in setup / Support → Licence & activation. */
+export const CONSENT_FOR_SCOPE: Partial<Record<SupportScope, 'diagnostics' | 'addons'>> = { diagnostics: 'diagnostics', plugins: 'addons' };
+
+/** Scopes the owner has switched off (they cannot be granted in a session or used by a command). */
+export const refusedScopes = async (): Promise<SupportScope[]> => {
+  const c = consentsOf(await getSettings());
+  return (Object.keys(CONSENT_FOR_SCOPE) as SupportScope[]).filter(s => c[CONSENT_FOR_SCOPE[s]!] === false);
+};
+
+/** The owner changes what InvyoX may ever do (diagnostics, add-ons) — audited and undoable. */
+registerHandler({
+  type: 'consents.update',
+  label: 'Change what InvyoX may do',
+  scope: 'config.update',
+  sensitive: false,
+  ownerOnly: true,
+  target: 'settings.consents',
+  async validate(payload: any) {
+    const current = consentsOf(await getSettings());
+    const next = sanitizeConsents({ diagnostics: payload?.diagnostics ?? current.diagnostics, addons: payload?.addons ?? current.addons }, current);
+    return { value: next, errors: [] };
+  },
+  async read() { return consentsOf(await getSettings()); },
+  async apply(value) {
+    await Settings.updateOne({ key: 'store' }, { $set: { consents: value } });
+    invalidateSettings();
+    broadcastSystem('settings_changed', { action: 'consents' });
+  },
 });
 
 export interface CommandOutcome {
@@ -202,6 +232,7 @@ export const receiveCommand = async (
   const session = await sessionUsable(env.session_id);
   if (!session) return refuse(fail('session_inactive', 'The owner has not got an active support session for this.'));
   if (!session.scopes.includes(handler.scope)) return refuse(fail('out_of_scope', `The owner did not allow "${handler.scope}" in this session.`));
+  if ((await refusedScopes()).includes(handler.scope)) return refuse(fail('out_of_scope', `The owner has switched off "${handler.scope}" for this store.`));
   const { value, errors } = await handler.validate(env.payload);
   if (errors.length) return refuse(fail('invalid_payload', errors[0]));
 

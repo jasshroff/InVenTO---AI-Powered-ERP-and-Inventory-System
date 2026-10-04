@@ -99,7 +99,7 @@ const builders: Record<DiagnosticSection, () => Promise<unknown>> = {
     const st = await ConnectorState.findOne({ key: 'connector' }).lean();
     const failed = await Outbox.find({ status: 'failed' }).sort({ createdAt: -1 }).limit(10).lean();
     return {
-      status: st?.status, missed_heartbeats: st?.missed_heartbeats ?? 0, last_error_code: st?.last_error_code || '',
+      software_id: st?.software_id || '', status: st?.status, missed_heartbeats: st?.missed_heartbeats ?? 0, last_error_code: st?.last_error_code || '',
       queued: await Outbox.countDocuments({ status: 'pending' }),
       failed_deliveries: failed.map(f => ({ kind: f.kind, attempts: f.attempts, error: redact(f.last_error), at: f.createdAt })),
     };

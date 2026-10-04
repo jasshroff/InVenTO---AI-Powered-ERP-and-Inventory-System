@@ -61,6 +61,9 @@ export const newEnrollmentCode = (): string => {
   return `${c.slice(0, 4)}-${c.slice(4, 8)}-${c.slice(8)}`;
 };
 
+/** 6-digit setup PIN, issued with a Software ID and shown once. */
+export const newPin = (): string => String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+
 export const sha256 = (s: string): string => crypto.createHash('sha256').update(s).digest('hex');
 export const newToken = (): string => crypto.randomBytes(32).toString('base64url');
 export const newId = (prefix: string): string => `${prefix}_${crypto.randomUUID().replace(/-/g, '')}`;
