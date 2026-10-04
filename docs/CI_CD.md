@@ -42,8 +42,17 @@ roll back by deploying the previous SHA.
 | **main protection** | `main` | Changes only through a pull request (conversations resolved, stale approvals dismissed); required status checks **Backend, Cloud, Frontend, AI service, Secret scan, Dependency audit, Code scan (Semgrep)**, branch up to date; no force-push; no deletion. Repository admins can bypass in an emergency. |
 | **all branches** | every branch | No force-push (history rewrites). CI and Security run on every push to every branch, so every branch is checked. Repository admins can bypass. |
 
-Manage them under GitHub → repository **Settings → Rules → Rulesets**, or with
-`gh api repos/<owner>/<repo>/rulesets`.
+The rules are kept in the repo as `.github/rulesets/*.json`. Apply (or re-apply after editing) with:
+
+```bash
+./scripts/apply-branch-rules.sh
+```
+
+> **Plan requirement:** GitHub only enforces rulesets (and classic branch protection) on a **private**
+> repository owned by a personal account with **GitHub Pro** (or on Team/Enterprise). On the free plan
+> the API answers *"Upgrade to GitHub Pro or make this repository public"* — the CI and Security
+> checks still run on every branch, but nothing *blocks* a direct push or merge until the rules are
+> applied. After upgrading, run the script once.
 
 ## Known debt
 
