@@ -30,10 +30,10 @@ import assistantRoutes from './routes/assistant';
 import auditRoutes from './routes/audits';
 import supportRoutes from './routes/support';
 import pluginRoutes from './routes/plugins';
-import { startConnector } from './support/connector';
+import { startConnector, stopConnector } from './support/connector';
 import { setRealtimeServer } from './utils/realtime';
 import { captureConsoleErrors } from './support/diagnostics';
-import { licenceGate, startLicenceMonitor } from './support/licence';
+import { licenceGate, startLicenceMonitor, stopLicenceMonitor } from './support/licence';
 
 // Keep a redacted copy of recent server errors for diagnostic reports the owner approves
 captureConsoleErrors();
@@ -133,6 +133,18 @@ app.use('/api/audits', moduleOn('audit'), auditRoutes);
 app.use('/api/support', supportRoutes);
 app.use('/api/plugins', pluginRoutes);
 
+// Opening the API address in a browser shows that it is running and where the app is
+const apiInfo = (_req: express.Request, res: express.Response) => {
+  res.json({
+    service: 'InVenTO API',
+    status: mongoose.connection.readyState === 1 ? 'running' : 'starting',
+    app: 'Open the InVenTO app on port 5173 (e.g. http://localhost:5173) — this port serves the API only.',
+    health: '/api/health',
+  });
+};
+app.get('/', apiInfo);
+app.get('/api', apiInfo);
+
 app.get('/api/health', (_req, res) => {
   const connected = mongoose.connection.readyState === 1;
   res.status(connected ? 200 : 503).json({
@@ -199,6 +211,28 @@ const startServer = async () => {
     process.exit(1);
   }
 };
+
+/**
+ * Stop cleanly when Docker (or Ctrl+C) asks: finish open requests, close the database, exit 0.
+ * Without this, Node as PID 1 ignores SIGTERM and Docker force-kills it ("Exited (137)").
+ */
+let shuttingDown = false;
+const shutdown = (signal: string) => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} received — shutting down InVenTO API`);
+  stopConnector();
+  stopLicenceMonitor();
+  io.close();
+  const force = setTimeout(() => process.exit(0), 8000);
+  force.unref();
+  server.close(async () => {
+    await mongoose.disconnect().catch(() => undefined);
+    process.exit(0);
+  });
+};
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 startServer();
 

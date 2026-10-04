@@ -186,6 +186,14 @@ const authed = async (method: string, path: string, body?: unknown) => {
 
 // ───────────── outbox ─────────────
 
+const RETRYABLE_CODES = ['store_disabled', 'software_id_required', 'invalid_credentials', 'rate_limited'];
+
+/** Messages an older version gave up on while the store was disabled are sent after all. */
+const reviveRetryable = () => Outbox.updateMany(
+  { status: 'failed', last_error: { $regex: /disabled by InvyoX|Software ID|credentials|Too many/ } },
+  { $set: { status: 'pending', next_attempt_at: new Date() }, $unset: { purge_at: 1 } },
+);
+
 const deliver = async (kind: string, p: any) => {
   if (kind === 'command.result') return authed('POST', `/v1/connector/commands/${encodeURIComponent(p.command_id)}/result`, p);
   if (kind === 'session.revoke') return authed('POST', `/v1/connector/sessions/${encodeURIComponent(p.session_id)}/revoke`, p);
@@ -199,6 +207,7 @@ const deliver = async (kind: string, p: any) => {
 
 /** Deliver queued items in order. Stops at the first network failure (still offline). */
 export const flushOutbox = async () => {
+  await reviveRetryable();
   const due = await Outbox.find({ status: 'pending', next_attempt_at: { $lte: new Date() } }).sort({ createdAt: 1, _id: 1 }).limit(50);
   for (const item of due) {
     try {
@@ -207,7 +216,9 @@ export const flushOutbox = async () => {
     } catch (err: any) {
       const status = err instanceof CloudError ? err.status : 500;
       const attempts = item.attempts + 1;
-      if (status >= 400 && status < 500) {
+      // Not permanent: the store is disabled, waiting for its Software ID, or rate-limited — retry later
+      const waitAndRetry = err instanceof CloudError && (status === 401 || status === 403 || status === 429 || RETRYABLE_CODES.includes(err.code));
+      if (status >= 400 && status < 500 && !waitAndRetry) {
         // The cloud understood and refused it; retrying will not help. Kept for inspection.
         await Outbox.updateOne({ _id: item._id }, { $set: {
           status: 'failed', attempts, last_error: String(err.message).slice(0, 300),
@@ -263,6 +274,7 @@ export const heartbeat = async (): Promise<HeartbeatResult> => {
   if (!(await getSettings()).setup_completed) return { ok: false, next_s: 60, error: 'setup_incomplete' };
   let st = await getState();
   await setState({ last_attempt_at: new Date() });
+  await reviveRetryable();   // even before we can reach InvyoX, show them as waiting rather than failed
   try {
     const settings = await getSettings();
     const data = await authed('POST', '/v1/connector/heartbeat', {

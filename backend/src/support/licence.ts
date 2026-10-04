@@ -122,6 +122,8 @@ export const licenceGate = async (req: Request, res: Response, next: NextFunctio
 let monitor: NodeJS.Timeout | null = null;
 
 /** Lease expiry is a matter of time passing, so re-check every minute even with no traffic. */
+export const stopLicenceMonitor = () => { if (monitor) clearInterval(monitor); monitor = null; };
+
 export const startLicenceMonitor = () => {
   if (monitor) return;
   refreshLicence().catch(() => undefined);
