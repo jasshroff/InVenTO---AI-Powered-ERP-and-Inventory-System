@@ -1,0 +1,13 @@
+# check if there is at least one published port
+
+#! ai-service-service.yaml
+# Generated code, do not edit
+apiVersion: v1
+kind: Service
+metadata:
+    name: ai-service-published
+    namespace: invento---ai-powered-erp-and-inventory-system
+spec:
+    type: LoadBalancer
+
+# check if there is at least one published port

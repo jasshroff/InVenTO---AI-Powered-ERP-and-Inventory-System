@@ -3,17 +3,20 @@ import type { FormEvent } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import type { RootState } from '../store';
-import { loginStart, loginSuccess } from '../store/slices/authSlice';
-import { authAPI } from '../services/api';
-import { Gem } from 'lucide-react';
+import { loginStart, loginSuccess, loginFailure } from '../store/slices/authSlice';
+import { authAPI, apiError } from '../services/api';
+import { Gem, AlertCircle, Info } from 'lucide-react';
 
 export default function Login() {
-  const [email, setEmail] = useState('admin@invento.com');
-  const [password, setPassword] = useState('password123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const { loading } = useSelector((state: RootState) => state.auth);
+  const store = useSelector((state: RootState) => state.settings.public);
+  const setupPending = !store?.setup_completed;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -22,86 +25,64 @@ export default function Login() {
     try {
       const res = await authAPI.login(email, password);
       dispatch(loginSuccess({ user: res.data.user, token: res.data.token }));
-      navigate('/');
+      navigate(setupPending ? '/setup' : '/');
     } catch (err: any) {
-      // Demo fallback if backend/DB is down
-      console.warn("Backend login failed, using demo fallback mode");
-      dispatch(loginSuccess({ 
-        user: { id: '1', employee_id: 'EMP-001', full_name: 'Admin User', role: 'admin', email: email }, 
-        token: 'demo-token-123' 
-      }));
-      navigate('/');
+      const msg = apiError(err, 'Sign-in failed.');
+      setError(msg);
+      dispatch(loginFailure(msg));
     }
   };
 
   return (
     <div className="auth-container">
-      {/* Luxury Hero Section */}
       <div className="auth-hero">
         <div className="auth-hero-content">
-          <h1>InVenTO.</h1>
-          <p>
-            The definitive enterprise management suite exclusively crafted for Shree Gopaldas Vallabhdas Jewellers. 
-            Experience unparalleled analytics, seamless billing, and intelligent inventory tracking.
-          </p>
+          <h1>{store?.business_name || 'InVenTO.'}</h1>
+          <p>{store?.tagline || (store?.business_name ? `Store management${store.city ? ` · ${store.city}` : ''}` : 'Smart management for jewellery stores.')}</p>
+          {store?.business_name && <p style={{ fontSize: '0.8rem', opacity: 0.6, marginTop: 24 }}>Powered by InVenTO</p>}
         </div>
       </div>
 
-      {/* Form Section */}
       <div className="auth-form-wrapper">
         <div className="auth-card">
           <div style={{ marginBottom: '32px' }}>
-            <div className="icon" style={{ color: 'var(--gold-400)', marginBottom: '16px' }}>
-              <Gem size={40} />
-            </div>
-            <h2 style={{ fontSize: '1.8rem', color: 'var(--text-pure)', marginBottom: '8px' }}>Welcome back</h2>
-            <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Please enter your credentials to access the system.</p>
+            {store?.logo
+              ? <img src={store.logo} alt="" style={{ width: 56, height: 56, objectFit: 'contain', borderRadius: 12 }} />
+              : <Gem size={40} color="var(--gold-400)" />}
+            <h2 style={{ marginTop: '16px' }}>Welcome back</h2>
           </div>
+
+          {setupPending && (
+            <div className="alert-banner info" style={{ marginBottom: 20 }}>
+              <Info size={16} />
+              <span>Sign in as an admin to finish setting up your store.</span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit}>
             {error && (
-              <div style={{
-                background: 'var(--error-bg)', border: '1px solid rgba(239,68,68,0.2)',
-                borderRadius: 'var(--r-md)', padding: '12px 16px', marginBottom: '24px',
-                color: 'var(--error)', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '8px'
-              }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-                {error}
+              <div className="alert-banner error" style={{ marginBottom: 20 }}>
+                <AlertCircle size={16} />
+                <span>{error}</span>
               </div>
             )}
 
             <div className="form-group">
-              <label className="form-label">Email Address</label>
-              <input
-                className="form-input"
-                type="email"
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-                placeholder="Ex: admin@invento.com"
-                required
-              />
+              <label htmlFor="email" className="form-label">Email address</label>
+              <input id="email" name="email" className="form-input" type="email" value={email}
+                onChange={e => setEmail(e.target.value)} required autoComplete="username" autoFocus />
             </div>
 
             <div className="form-group">
-              <label className="form-label">Password</label>
-              <input
-                className="form-input"
-                type="password"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                placeholder="••••••••"
-                required
-              />
+              <label htmlFor="password" className="form-label">Password</label>
+              <input id="password" name="password" className="form-input" type="password" value={password}
+                onChange={e => setPassword(e.target.value)} required autoComplete="current-password" />
             </div>
 
-            <button className="btn btn-primary" type="submit" disabled={loading} style={{ width: '100%', padding: '14px', fontSize: '1rem', marginTop: '12px' }}>
-              {loading ? 'Authenticating...' : 'Sign In Securely'}
+            <button className="btn btn-primary" type="submit" disabled={loading} style={{ width: '100%' }}>
+              {loading ? 'Signing in…' : 'Sign in'}
             </button>
           </form>
-
-          <p style={{ textAlign: 'center', marginTop: '32px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            &copy; 2026 InVenTO Enterprise Systems. All rights reserved.
-          </p>
         </div>
       </div>
     </div>

@@ -27,7 +27,7 @@ const CustomerSchema = new Schema<ICustomer>({
   email: { type: String, default: '' },
   address: { type: String, default: '' },
   city: { type: String, default: '' },
-  state: { type: String, default: 'Gujarat' },
+  state: { type: String, default: '' },
   pincode: { type: String, default: '' },
   gst_number: { type: String, default: '' },
   pan_number: { type: String, default: '' },
@@ -40,7 +40,7 @@ const CustomerSchema = new Schema<ICustomer>({
   is_active: { type: Boolean, default: true },
 }, { timestamps: true });
 
-CustomerSchema.index({ customer_code: 1 });
+// Removed redundant manual index for customer_code as it has unique: true
 CustomerSchema.index({ phone: 1 });
 CustomerSchema.index({ full_name: 'text', phone: 'text', customer_code: 'text' });
 

@@ -10,9 +10,9 @@ export interface ITag extends Document {
   gross_weight: number;
   net_weight: number;
   huid: string;
-  metal_rate: number;
   making_charge: number;
-  selling_price: number;
+  making_charge_type: string;
+  stone_value: number;
   barcode_data: string;
   printed: boolean;
 }
@@ -27,14 +27,14 @@ const TagSchema = new Schema<ITag>({
   gross_weight: { type: Number, default: 0 },
   net_weight: { type: Number, default: 0 },
   huid: { type: String, default: '' },
-  metal_rate: { type: Number, default: 0 },
   making_charge: { type: Number, default: 0 },
-  selling_price: { type: Number, default: 0 },
+  making_charge_type: { type: String, default: 'per_gram' },
+  stone_value: { type: Number, default: 0 },
   barcode_data: { type: String, default: '' },
   printed: { type: Boolean, default: false },
 }, { timestamps: true });
 
-TagSchema.index({ tag_number: 1 });
+// Removed redundant manual index for tag_number as it has unique: true
 TagSchema.index({ inventory_id: 1 });
 
 export default mongoose.model<ITag>('Tag', TagSchema);

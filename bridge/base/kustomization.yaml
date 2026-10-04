@@ -1,0 +1,20 @@
+#! kustomization.yaml
+# Generated code, do not edit
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+    - 0-invento---ai-powered-erp-and-inventory-system-namespace.yaml
+    - ai-service-deployment.yaml
+    - ai-service-expose.yaml
+    - ai-service-service.yaml
+    - backend-deployment.yaml
+    - backend-expose.yaml
+    - backend-service.yaml
+    - default-network-policy.yaml
+    - frontend-deployment.yaml
+    - frontend-expose.yaml
+    - frontend-service.yaml
+    - mongodb-deployment.yaml
+    - mongodb-expose.yaml
+    - mongodb-mongo-data-persistentVolumeClaim.yaml
+    - mongodb-service.yaml

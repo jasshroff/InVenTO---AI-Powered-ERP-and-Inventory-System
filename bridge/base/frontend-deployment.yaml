@@ -1,0 +1,33 @@
+#! frontend-deployment.yaml
+# Generated code, do not edit
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: frontend
+    namespace: invento---ai-powered-erp-and-inventory-system
+    labels:
+        com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+        com.docker.compose.service: frontend
+spec:
+    replicas: 1
+    selector:
+        matchLabels:
+            com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+            com.docker.compose.service: frontend
+    strategy:
+        type: Recreate
+    template:
+        metadata:
+            labels:
+                com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+                com.docker.compose.service: frontend
+                com.docker.compose.network.default: "true"
+        spec:
+            restartPolicy: unless-stopped
+            containers:
+                - name: invento-frontend
+                  image: invento---ai-powered-erp-and-inventory-system-frontend
+                  imagePullPolicy: IfNotPresent
+                  ports:
+                    - name: frontend-80
+                      containerPort: 80

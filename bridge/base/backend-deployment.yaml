@@ -1,0 +1,58 @@
+#! backend-deployment.yaml
+# Generated code, do not edit
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: backend
+    namespace: invento---ai-powered-erp-and-inventory-system
+    labels:
+        com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+        com.docker.compose.service: backend
+spec:
+    replicas: 1
+    selector:
+        matchLabels:
+            com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+            com.docker.compose.service: backend
+    strategy:
+        type: Recreate
+    template:
+        metadata:
+            labels:
+                com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+                com.docker.compose.service: backend
+                com.docker.compose.network.default: "true"
+        spec:
+            restartPolicy: unless-stopped
+            containers:
+                - name: invento-backend
+                  image: invento---ai-powered-erp-and-inventory-system-backend
+                  imagePullPolicy: IfNotPresent
+                  env:
+                    - name: AI_SERVICE_URL
+                      value: "http://ai-service:8000"
+                    - name: CORS_ORIGIN
+                      value: "http://localhost:5173,http://127.0.0.1:5173"
+                    - name: JWT_EXPIRES_IN
+                      value: "24h"
+                    - name: JWT_SECRET
+                      value: "change-me-in-production"
+                    - name: MONGO_URI
+                      value: "mongodb://mongodb:27017/invento"
+                    - name: NODE_ENV
+                      value: "production"
+                    - name: PORT
+                      value: "5001"
+                    - name: TWILIO_ACCOUNT_SID
+                      value: ""
+                    - name: TWILIO_AUTH_TOKEN
+                      value: ""
+                    - name: TWILIO_SMS_FROM
+                      value: ""
+                    - name: TWILIO_WHATSAPP_FROM
+                      value: ""
+                    - name: TZ
+                      value: "Asia/Kolkata"
+                  ports:
+                    - name: backend-5001
+                      containerPort: 5001

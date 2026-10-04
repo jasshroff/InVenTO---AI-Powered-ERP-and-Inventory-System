@@ -10,6 +10,7 @@ export interface IUser extends Document {
   avatar_url: string;
   is_active: boolean;
   last_login: Date;
+  token_version: number; // bumped on password change / deactivation to sign out old sessions
   firebase_uid: string;
 }
 
@@ -23,10 +24,9 @@ const UserSchema = new Schema<IUser>({
   avatar_url: { type: String, default: '' },
   is_active: { type: Boolean, default: true },
   last_login: { type: Date },
+  token_version: { type: Number, default: 0 },
   firebase_uid: { type: String, default: '' },
 }, { timestamps: true });
 
-UserSchema.index({ email: 1 });
-UserSchema.index({ employee_id: 1 });
-
+// Removed redundant manual index for employee_id as it has unique: true
 export default mongoose.model<IUser>('User', UserSchema);

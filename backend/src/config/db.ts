@@ -1,26 +1,30 @@
 import mongoose from 'mongoose';
 import dotenv from 'dotenv';
+import path from 'path';
 
-dotenv.config();
+// This points to the .env in your backend root
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
-const MONGO_URI = process.env.MONGO_URI || 'mongodb://localhost:27017/invento';
+// Expose `id` alongside `_id` in every API response (the frontend keys rows by `id`)
+mongoose.set('toJSON', { virtuals: true, versionKey: false });
+mongoose.set('toObject', { virtuals: true, versionKey: false });
 
-export const connectDB = async (): Promise<void> => {
+const connectDB = async () => {
   try {
-    await mongoose.connect(MONGO_URI);
-    console.log('✅ MongoDB connected successfully');
+    const uri = process.env.MONGO_URI;
+
+    if (!uri) {
+      throw new Error("MONGO_URI is not defined in .env file");
+    }
+
+    const conn = await mongoose.connect(uri);
+    
+    console.log(`✅ MongoDB Connected: ${conn.connection.host}`);
   } catch (error) {
-    console.error('❌ MongoDB connection failed:', error);
-    process.exit(1);
+    console.error(`❌ MongoDB Connection Error: ${(error as Error).message}`);
+    // Don't exit here; let index.ts handle the crash logic
+    throw error; 
   }
 };
 
-mongoose.connection.on('error', (err: any) => {
-  console.error('MongoDB connection error:', err);
-});
-
-mongoose.connection.on('disconnected', () => {
-  console.warn('MongoDB disconnected. Attempting reconnection...');
-});
-
-export default mongoose;
+export default connectDB;

@@ -1,0 +1,18 @@
+#! frontend-expose.yaml
+# Generated code, do not edit
+apiVersion: v1
+kind: Service
+metadata:
+    name: frontend
+    namespace: invento---ai-powered-erp-and-inventory-system
+    labels:
+        com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+        com.docker.compose.service: frontend
+spec:
+    selector:
+        com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+        com.docker.compose.service: frontend
+    ports:
+        - name: frontend-80
+          port: 80
+          targetPort: frontend-80

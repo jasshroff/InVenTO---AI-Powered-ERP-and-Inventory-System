@@ -1,0 +1,19 @@
+#! mongodb-service.yaml
+# Generated code, do not edit
+apiVersion: v1
+kind: Service
+metadata:
+    name: mongodb-published
+    namespace: invento---ai-powered-erp-and-inventory-system
+    labels:
+        com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+        com.docker.compose.service: mongodb
+spec:
+    selector:
+        com.docker.compose.project: invento---ai-powered-erp-and-inventory-system
+        com.docker.compose.service: mongodb
+    ports:
+        - name: mongodb-27017
+          port: 27017
+          protocol: TCP
+          targetPort: mongodb-27017

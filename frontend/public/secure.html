@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Secure connection · InVenTO</title>
+<link rel="icon" href="/favicon.svg" />
+<style>
+  :root { --bg: #050508; --panel: #0e0e14; --line: rgba(255,255,255,.08); --text: #e2e2e8; --muted: #a1a1aa; --gold: #f4ba26; --ok: #10b981; --warn: #f59e0b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; color: #fff; }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin-bottom: 14px; }
+  .status { display: flex; gap: 10px; align-items: flex-start; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; margin-top: 6px; flex-shrink: 0; background: var(--muted); }
+  .ok .dot { background: var(--ok); } .warn .dot { background: var(--warn); }
+  .btn { display: inline-block; padding: 12px 18px; border-radius: 10px; font-weight: 600; text-decoration: none; margin: 6px 8px 0 0; border: 1px solid var(--line); color: var(--text); background: rgba(255,255,255,.04); }
+  .btn.primary { background: linear-gradient(135deg, #fbe697, #eb9b05); color: #111; border: none; }
+  .tabs { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .tabs button { font: inherit; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
+  .tabs button[aria-selected="true"] { border-color: var(--gold); color: #fff; }
+  ol { padding-left: 20px; margin: 8px 0 0; } li { margin-bottom: 10px; }
+  code, .path { background: rgba(255,255,255,.06); padding: 1px 6px; border-radius: 6px; font-size: .92em; }
+  small { color: var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Secure connection for this device</h1>
+  <p class="lead">Phones and tablets need a secure (HTTPS) connection to InVenTO to scan tags with the camera. Set it up once per device.</p>
+
+  <div class="card status" id="status"><span class="dot"></span><div id="status-text">Checking this device…</div></div>
+
+  <div class="card">
+    <strong>1. Install InVenTO's certificate</strong>
+    <p><small>It's your shop's own certificate, created on the InVenTO computer. It only lets this device trust InVenTO on your network.</small></p>
+    <div class="tabs" role="tablist">
+      <button role="tab" data-os="ios">iPhone / iPad</button>
+      <button role="tab" data-os="android">Android</button>
+      <button role="tab" data-os="desktop">Computer</button>
+    </div>
+
+    <section data-for="ios">
+      <ol>
+        <li>Open this page in <b>Safari</b>, then tap <a class="btn primary" href="/invento-ca.crt">Download certificate</a> and allow the download (“Profile Downloaded”).</li>
+        <li>Open <span class="path">Settings → General → VPN &amp; Device Management</span>, tap <b>InVenTO Local CA</b> and <b>Install</b>.</li>
+        <li>Open <span class="path">Settings → General → About → Certificate Trust Settings</span> and switch on <b>InVenTO Local CA</b>.</li>
+      </ol>
+    </section>
+    <section data-for="android" hidden>
+      <ol>
+        <li>Tap <a class="btn primary" href="/invento-ca.der">Download certificate</a>.</li>
+        <li>Open <span class="path">Settings</span> and search for <b>“CA certificate”</b> (usually <span class="path">Security &amp; privacy → More security settings → Encryption &amp; credentials → Install a certificate → CA certificate</span>).</li>
+        <li>Tap <b>Install anyway</b>, choose <b>InVenTO-Local-CA.cer</b> from Downloads, and confirm with your screen lock.</li>
+      </ol>
+    </section>
+    <section data-for="desktop" hidden>
+      <ol>
+        <li><a class="btn primary" href="/invento-ca.crt">Download certificate</a></li>
+        <li><b>Mac:</b> double-click it → Keychain Access → open <b>InVenTO Local CA</b> → Trust → <b>Always Trust</b>.<br />
+            <b>Windows:</b> double-click → Install Certificate → Local Machine → <b>Trusted Root Certification Authorities</b>.</li>
+        <li>Restart the browser.</li>
+      </ol>
+    </section>
+  </div>
+
+  <div class="card">
+    <strong>2. Open InVenTO securely</strong>
+    <p><a class="btn primary" id="secure-link" href="#">Open secure InVenTO</a></p>
+    <p><small>Bookmark it or “Add to Home Screen”. You'll sign in once more — the secure address keeps its own sign-in.</small></p>
+  </div>
+
+  <p><small>Address changed or the link doesn't open? On the InVenTO computer run <code>./scripts/setup-https.sh</code>. No camera needed? The normal address keeps working, and USB / Bluetooth scanners work everywhere.</small></p>
+</main>
+<script>
+  (function () {
+    var host = location.hostname;
+    var secureBase = 'https://' + host + ':5443';
+    var link = document.getElementById('secure-link');
+    link.href = location.protocol === 'https:' ? '/' : secureBase + '/';
+
+    // Instructions for this kind of device
+    var ua = navigator.userAgent;
+    var os = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? 'ios' : /Android/.test(ua) ? 'android' : 'desktop';
+    function show(which) {
+      document.querySelectorAll('[data-for]').forEach(function (s) { s.hidden = s.getAttribute('data-for') !== which; });
+      document.querySelectorAll('[data-os]').forEach(function (b) { b.setAttribute('aria-selected', String(b.getAttribute('data-os') === which)); });
+    }
+    document.querySelectorAll('[data-os]').forEach(function (b) { b.addEventListener('click', function () { show(b.getAttribute('data-os')); }); });
+    show(os);
+
+    // Is the secure address trusted here? A request only succeeds when the certificate is trusted.
+    var box = document.getElementById('status');
+    var text = document.getElementById('status-text');
+    function set(state, html) { box.className = 'card status ' + state; text.innerHTML = html; }
+    if (location.protocol === 'https:' && window.isSecureContext) {
+      set('ok', '<b>This device trusts InVenTO.</b> Camera scanning works here.');
+      return;
+    }
+    if (host === 'localhost' || host === '127.0.0.1') {
+      set('ok', '<b>This is the InVenTO computer</b> — the camera already works here. Set up the phones and tablets.');
+      return;
+    }
+    fetch(secureBase + '/favicon.svg', { mode: 'no-cors', cache: 'no-store' })
+      .then(function () { set('ok', '<b>Certificate trusted.</b> Open the secure address below.'); })
+      .catch(function () { set('warn', '<b>Not set up yet on this device.</b> Follow step 1, then come back to this page.'); });
+  })();
+</script>
+</body>
+</html>
