@@ -56,7 +56,7 @@ jobs:
             (cd "$dir" && npm audit --omit=dev --audit-level=high)
             echo "::endgroup::"
           done
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
       - name: pip-audit (AI service)
