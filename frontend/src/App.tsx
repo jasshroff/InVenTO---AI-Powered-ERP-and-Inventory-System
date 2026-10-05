@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet, useLocation, useNavigat
 import { useSelector } from 'react-redux';
 import { Toaster } from 'react-hot-toast';
 import { lazy, Suspense, useEffect, useState } from 'react';
+import { installErrorCapture, reportDevice } from './utils/deviceReport';
 import type { ReactNode } from 'react';
 import { Hourglass, LogOut, ServerCrash, RefreshCw, ShieldOff, LifeBuoy } from 'lucide-react';
 import type { RootState } from './store';
@@ -65,6 +66,13 @@ const BootGate = ({ children }: { children: ReactNode }) => {
     window.addEventListener('invento:suspended', onSuspended);
     return () => window.removeEventListener('invento:suspended', onSuspended);
   }, [loadPublic]);
+
+  // Counter/phone/tablet device facts and uncaught browser errors → this store's diagnostics (signed in only)
+  useEffect(() => {
+    if (!sessionChecked || !token) return;
+    installErrorCapture();
+    reportDevice();
+  }, [sessionChecked, token]);
 
   useEffect(() => {
     if (sessionChecked || !token) return;

@@ -3,8 +3,12 @@ import { CloudContext, purgeAfter } from '../context';
 import bcrypt from 'bcryptjs';
 import { assignSoftwareId, PIN_MAX_FAILURES } from '../softwareId';
 import { issueLicence, newId, newToken, normalizeCode, sha256, verifyStoreProof } from '../signing';
-import { SCOPE_IDS, isScope, normalizeSoftwareId, SOFTWARE_ID_RE } from '../protocol';
+import { COMMAND_CATALOG, SCOPE_IDS, isScope, normalizeSoftwareId, SOFTWARE_ID_RE } from '../protocol';
 import { nextNumber } from '../models';
+import { asyncRouter, createLimiter, escapeRegex } from '../http';
+import { dueDates, targetsFor } from '../sla';
+import { ATTACHMENTS_PER_TICKET, attachmentMeta, readAttachment } from '../attachments';
+import { recordUpdateReport, releaseOfferFor } from './releases';
 
 /**
  * API for store connectors. Stores always call out to the cloud (HTTPS); the cloud never opens a
@@ -45,9 +49,37 @@ export const safeContext = (c: unknown) => {
     platform: s(x.platform, 40),
     business_type: s(x.business_type, 40),
     page: s(x.page, 80),
+    device_id: s(x.device_id, 80),
     modules_enabled: Array.isArray(x.modules_enabled) ? x.modules_enabled.slice(0, 30).map((m: unknown) => s(m, 30)) : [],
   };
 };
+
+const PERMISSION_STATES = ['granted', 'denied', 'prompt', 'unsupported'];
+
+/**
+ * Counters, phones and tablets that use this store's InVenTO, as reported by the store (allow-listed:
+ * device facts, the signed-in user's display name and role, printers/scanners — no business data).
+ */
+export const safeClients = (list: unknown) => (Array.isArray(list) ? list.slice(0, 30) : []).filter(isPlain).map((c: any) => {
+  const perms = isPlain(c.permissions) ? c.permissions : {};
+  const caps = isPlain(c.capabilities) ? c.capabilities : {};
+  return {
+    device_id: s(c.device_id, 80),
+    kind: ['counter', 'phone', 'tablet'].includes(c.kind) ? c.kind : 'counter',
+    label: s(c.label, 60),
+    platform: s(c.platform, 40),
+    browser: s(c.browser, 60),
+    app_version: s(c.app_version, 40),
+    last_user: isPlain(c.last_user) ? { name: s(c.last_user.name, 80), role: s(c.last_user.role, 30) } : undefined,
+    capabilities: Object.fromEntries(['camera', 'microphone', 'bluetooth', 'usb', 'serial', 'printing', 'touch'].map(k => [k, Boolean(caps[k])])),
+    permissions: Object.fromEntries(['camera', 'microphone'].map(k => [k, PERMISSION_STATES.includes(perms[k]) ? perms[k] : 'unsupported'])),
+    printers: (Array.isArray(c.printers) ? c.printers.slice(0, 5) : []).filter(isPlain).map((p: any) => ({ name: s(p.name, 60), kind: s(p.kind, 30), connection: s(p.connection, 20) })),
+    scanners: (Array.isArray(c.scanners) ? c.scanners.slice(0, 5) : []).filter(isPlain).map((p: any) => ({ name: s(p.name, 60), connection: s(p.connection, 20) })),
+    last_seen_at: Number.isFinite(Date.parse(c.last_seen_at)) ? new Date(c.last_seen_at) : null,
+  };
+}).filter(c => c.device_id);
+
+const healthStateOf = (h: { backend: string; database: string }) => (h.backend === 'ok' && h.database === 'connected' ? 'ok' : 'degraded');
 
 /** Profile fields the store sent; empty ones are dropped so they never wipe what InvyoX entered when issuing the ID. */
 const safeProfile = (p: unknown) => {
@@ -57,10 +89,15 @@ const safeProfile = (p: unknown) => {
 };
 
 /** What a store (owner) sees of its own ticket. */
-export const ownerTicket = (t: any) => ({
+export const ownerTicket = (t: any, attachments: any[] = []) => ({
   ticket_id: t.ticket_id, number: t.number, subject: t.subject, category: t.category, severity: t.severity,
   module: t.module, status: t.status, last_activity_at: t.last_activity_at, created_at: t.createdAt,
   messages: (t.messages || []).map((m: any) => ({ message_id: m.message_id, author: { kind: m.author.kind, name: m.author.name }, body: m.body, at: m.at })),
+  // Only files the owner sent or support chose to share; internal attachments and notes never appear
+  attachments: attachments.filter(a => a.ticket_id === t.ticket_id && a.visibility === 'owner_visible').map(a => {
+    const x = attachmentMeta(a);
+    return { attachment_id: x.attachment_id, filename: x.filename, content_type: x.content_type, size_bytes: x.size_bytes, source: x.source, created_at: x.created_at };
+  }),
 });
 
 export const sessionUpdate = (x: any) => ({
@@ -70,7 +107,8 @@ export const sessionUpdate = (x: any) => ({
 
 export default function connectorRoutes(ctx: CloudContext) {
   const { m } = ctx;
-  const router = Router();
+  const router = asyncRouter();
+  const attachmentLimit = createLimiter(30, 60 * 60_000);
 
   const audit = (store_id: string, action: string, details: Record<string, any> = {}, extra: Record<string, any> = {}) =>
     m.CloudAudit.create({ actor: { kind: 'store', id: store_id || undefined }, action, store_id: store_id || undefined, details, ...extra, purge_at: purgeAfter(ctx.retention.auditDays) });
@@ -206,6 +244,7 @@ export default function connectorRoutes(ctx: CloudContext) {
         }
         store = claimed;
         await audit(store.store_id, 'software_id.claimed', { software_id: sid, platform: store.platform });
+        await ctx.events.emit('store.activated', { store_id: store.store_id, software_id: sid }, { event_id: `store.activated:${store.store_id}:${now.getTime()}` });
       } else {
         // Development only (INVYOX_REQUIRE_SOFTWARE_ID=false): register without an issued ID
         store = await m.Store.create({
@@ -213,6 +252,7 @@ export default function connectorRoutes(ctx: CloudContext) {
           registered_at: now, ...profile, app_version: s(device.app_version, 40), platform: s(device.platform, 40),
         });
         await audit(store.store_id, 'store.registered', profile);
+        await ctx.events.emit('store.activated', { store_id: store.store_id, software_id: '' }, { event_id: `store.activated:${store.store_id}` });
       }
     }
     const software_id = await assignSoftwareId(m, store, ctx.softwareIdPrefix);
@@ -260,6 +300,7 @@ export default function connectorRoutes(ctx: CloudContext) {
     store.set({ plan: e.plan, enrolled_with: e.code_id });
     await store.save();
     await audit(store.store_id, 'store.plan_changed', { from: previous, to: e.plan, enrollment: e.code_id });
+    await ctx.events.emit('store.plan_changed', { store_id: store.store_id, from: previous, to: e.plan });
     res.json({ plan: store.plan, licence: issueLicence(ctx.signer, store, ctx.licenceLeaseDays) });
   });
 
@@ -273,15 +314,32 @@ export default function connectorRoutes(ctx: CloudContext) {
     const app_version = s(b.app_version, 40);
     const platform = s(b.platform, 40);
     const profile = isPlain(b.profile) ? safeProfile(b.profile) : {};
+    const health_state = healthStateOf(health);
 
-    await m.Store.updateOne({ _id: store._id }, { $set: { last_seen_at: now, health, app_version, platform, ...profile } });
+    await m.Store.updateOne({ _id: store._id }, { $set: { last_seen_at: now, health, health_state, app_version, platform, ...profile } });
+    // Timeline gets transitions only (never one row per heartbeat)
+    if (store.health_state && store.health_state !== health_state) {
+      await ctx.events.emit('store.health_changed', { store_id: store.store_id, from: store.health_state, to: health_state });
+    }
+    const offlineHours = store.last_seen_at ? (now.getTime() - new Date(store.last_seen_at).getTime()) / 3_600_000 : 0;
+    if (offlineHours >= 24) await ctx.events.emit('store.back_online', { store_id: store.store_id, offline_hours: Math.round(offlineHours) });
     if (device_id) {
       await m.StoreDevice.updateOne(
         { store_id: store.store_id, device_id },
-        { $set: { last_seen_at: now, platform, app_version, health }, $setOnInsert: { first_seen_at: now } },
+        { $set: { last_seen_at: now, platform, app_version, health, kind: 'host' }, $setOnInsert: { first_seen_at: now } },
         { upsert: true },
       );
     }
+    for (const c of safeClients(b.clients)) {
+      if (c.device_id === device_id) continue;
+      const { device_id: cid, last_seen_at, ...rest } = c;
+      await m.StoreDevice.updateOne(
+        { store_id: store.store_id, device_id: cid },
+        { $set: { ...rest, last_seen_at: last_seen_at || now }, $setOnInsert: { first_seen_at: now } },
+        { upsert: true },
+      );
+    }
+    await recordUpdateReport(ctx, store, b.update, app_version);
 
     // Commands not yet delivered, plus delivered ones with no result after a minute (lost reply)
     const pending = await m.RemoteCommand.find({
@@ -304,6 +362,8 @@ export default function connectorRoutes(ctx: CloudContext) {
       commands: pending.map(c => ({ envelope: c.envelope, signature: c.signature })),
       sessions: sessions.map(sessionUpdate),
       licence: issueLicence(ctx.signer, store, ctx.licenceLeaseDays),   // renewed on every check-in
+      // A signed release this store is eligible for (staged rollout); older connectors ignore it
+      release: await releaseOfferFor(ctx, { ...store.toObject(), app_version, platform, status: store.status }).catch(() => null),
     });
   });
 
@@ -335,6 +395,7 @@ export default function connectorRoutes(ctx: CloudContext) {
       purge_at: purgeAfter(ctx.retention.auditDays),
     });
     await audit(store.store_id, 'session.opened', { scopes, expires_at, started_by: by }, { session_id });
+    await ctx.events.emit('session.event', { store_id: store.store_id, session_id, what: 'opened by the owner' }, { event_id: `session.opened:${session_id}` });
     res.status(201).json({ session: sessionUpdate(session) });
   });
 
@@ -352,6 +413,7 @@ export default function connectorRoutes(ctx: CloudContext) {
         { $set: { status: 'rejected', failure: { code: 'session_inactive', message: 'Owner revoked the session.' }, completed_at: new Date() } },
       );
       await audit(store.store_id, 'session.revoked', { revoked_by: by }, { session_id: session.session_id });
+      await ctx.events.emit('session.event', { store_id: store.store_id, session_id: session.session_id, what: 'revoked by the owner' }, { event_id: `session.revoked:${session.session_id}` });
     }
     res.json({ session: sessionUpdate(session) });
   });
@@ -367,17 +429,22 @@ export default function connectorRoutes(ctx: CloudContext) {
     // Final states are final: a late "awaiting_approval" must not overwrite "succeeded"
     if (['succeeded', 'failed', 'rejected'].includes(cmd.status)) { res.json({ ok: true, status: cmd.status }); return; }
     let result = isPlain(b.result) ? b.result : undefined;
-    // A diagnostic report is stored on its own (with automatic expiry), not inside the command
-    if (cmd.type === 'diagnostics.request' && status === 'succeeded') {
+    // A report (diagnostics or a read-only repair check) is stored on its own with automatic expiry,
+    // not inside the command; the command keeps only the bundle id and section names
+    const isReport = (COMMAND_CATALOG as any)[cmd.type]?.report === true;
+    if (isReport && status === 'succeeded') {
       const bundle = isPlain(result?.bundle) ? result!.bundle : null;
-      if (!bundle) { res.status(400).json({ code: 'invalid_request', error: 'A diagnostics result needs a bundle.' }); return; }
+      if (!bundle) { res.status(400).json({ code: 'invalid_request', error: 'A report result needs a bundle.' }); return; }
+      const size = Buffer.byteLength(JSON.stringify(bundle));
+      if (size > 512_000) { res.status(413).json({ code: 'payload_too_large', error: 'Report is too large.' }); return; }
       const sections = Object.keys(bundle).filter(k => k !== 'generated_at');
       const saved = await m.DiagnosticBundle.create({
-        bundle_id: newId('dg'), store_id: store.store_id, command_id: cmd.command_id, session_id: cmd.session_id,
-        requested_by: cmd.issued_by, ticket_id: cmd.ticket_id, sections, size_bytes: Buffer.byteLength(JSON.stringify(bundle)), data: bundle,
+        bundle_id: newId('dg'), store_id: store.store_id, command_id: cmd.command_id, session_id: cmd.session_id, kind: cmd.type,
+        requested_by: cmd.issued_by, ticket_id: cmd.ticket_id, sections, size_bytes: size, data: bundle,
         expires_at: purgeAfter(ctx.retention.diagnosticsDays),
       });
       result = { bundle_id: saved.bundle_id, sections };
+      await ctx.events.emit('diagnostic.created', { store_id: store.store_id, bundle_id: saved.bundle_id, kind: cmd.type, ticket_id: cmd.ticket_id || '' }, { event_id: `diagnostic.created:${saved.bundle_id}` });
     }
     // Track what each store has installed (as reported by the store itself)
     if (status === 'succeeded' && (cmd.type === 'plugin.install' || cmd.type === 'plugin.uninstall')) {
@@ -419,34 +486,80 @@ export default function connectorRoutes(ctx: CloudContext) {
     if (b.ticket_id) {
       const ticket = await m.SupportTicket.findOne({ ticket_id: s(b.ticket_id, 80), store_id: store.store_id });
       if (!ticket) { res.status(404).json({ code: 'not_found', error: 'Ticket not found.' }); return; }
+      const wasClosed = ['resolved', 'closed'].includes(ticket.status);
       ticket.messages.push({ message_id: client_message_id, author, body, at: now });
       if (['resolved', 'closed', 'waiting_on_owner'].includes(ticket.status)) ticket.status = 'open';
+      if (wasClosed) {
+        ticket.reopen_count = (ticket.reopen_count || 0) + 1;
+        ticket.resolved_at = undefined;
+        ticket.sla_state = 'ok';
+      }
       ticket.purge_at = undefined;   // an open conversation is never deleted
       ticket.last_activity_at = now;
+      ticket.last_owner_message_at = now;
       await ticket.save();
+      await ctx.events.emit('ticket.owner_replied', { ticket_id: ticket.ticket_id, store_id: store.store_id, number: ticket.number, reopened: wasClosed });
       res.json({ ticket: ownerTicket(ticket) });
       return;
     }
 
     const context = safeContext(b.context);
     const c = await ctx.classifier.classify(body, context);
+    const { policy_id, targets } = await targetsFor(m, store.plan);
     const ticket = await m.SupportTicket.create({
       ticket_id: newId('tk'), number: await nextNumber(m, 'ticket'), store_id: store.store_id,
       subject: c.subject, category: c.category, severity: c.severity, module: c.module,
       business_type: store.business_type || context.business_type, platform: store.platform || context.platform, plan: store.plan,
-      context, opened_by: author, last_activity_at: now,
+      app_version: context.app_version || store.app_version || '', device_id: context.device_id,
+      context, opened_by: author, last_activity_at: now, last_owner_message_at: now,
+      sla_policy_id: policy_id, ...dueDates(now, c.severity, targets), sla_state: 'ok',
       messages: [
         { message_id: client_message_id, author, body, at: now },
         { message_id: newId('msg'), author: { kind: 'ai', name: 'InvyoX AI' }, body: c.reply, at: new Date(now.getTime() + 1) },
       ],
     });
     await audit(store.store_id, 'ticket.opened', { category: c.category, severity: c.severity }, { ticket_id: ticket.ticket_id });
+    await ctx.events.emit('ticket.created', { ticket_id: ticket.ticket_id, store_id: store.store_id, number: ticket.number, category: c.category, severity: c.severity }, { event_id: `ticket.created:${ticket.ticket_id}` });
     res.status(201).json({ ticket: ownerTicket(ticket) });
   });
 
   router.get('/tickets', async (req: StoreRequest, res: Response) => {
     const tickets = await m.SupportTicket.find({ store_id: req.store.store_id }).sort({ last_activity_at: -1 }).limit(50);
-    res.json({ tickets: tickets.map(ownerTicket) });
+    const attachments = await m.TicketAttachment.find({ ticket_id: { $in: tickets.map(t => t.ticket_id) }, visibility: 'owner_visible' }).select('-data').lean();
+    res.json({ tickets: tickets.map(t => ownerTicket(t, attachments)) });
+  });
+
+  /**
+   * The owner attaches a photo/screenshot/PDF to their own ticket. Requires the owner's explicit consent
+   * (shown in the app) — recorded with who agreed and when. Bounded in size, type and count.
+   */
+  router.post('/tickets/:id/attachments', async (req: StoreRequest, res: Response) => {
+    const store = req.store;
+    const b = req.body || {};
+    if (!attachmentLimit.hit(store.store_id)) { res.status(429).json({ code: 'rate_limited', error: 'Too many uploads. Try again later.' }); return; }
+    if (b.consent?.given !== true) { res.status(400).json({ code: 'consent_required', error: 'The owner must agree to share this file with InvyoX support.' }); return; }
+    const ticket = await m.SupportTicket.findOne({ ticket_id: s(req.params.id, 80), store_id: store.store_id });
+    if (!ticket) { res.status(404).json({ code: 'not_found', error: 'Ticket not found.' }); return; }
+    if ((await m.TicketAttachment.countDocuments({ ticket_id: ticket.ticket_id })) >= ATTACHMENTS_PER_TICKET) { res.status(409).json({ code: 'limit_reached', error: 'This ticket already has the maximum number of files.' }); return; }
+    const file = readAttachment(b);
+    const by = { kind: 'owner', id: s(b.consent?.by?.id, 60), name: s(b.consent?.by?.name, 80) || 'Owner' };
+    const x = await m.TicketAttachment.create({
+      attachment_id: newId('att'), ticket_id: ticket.ticket_id, store_id: store.store_id, source: 'owner', uploaded_by: by, visibility: 'owner_visible',
+      ...file, consent: { given_by: by, given_at: new Date(), text: s(b.consent?.text, 300) || 'Owner agreed to share this file with InvyoX support.' },
+      purge_at: purgeAfter(ctx.retention.attachmentDays),
+    });
+    await m.SupportTicket.updateOne({ _id: ticket._id }, { $set: { last_activity_at: new Date(), last_owner_message_at: new Date() } });
+    await audit(store.store_id, 'ticket.attachment_added', { content_type: x.content_type, size_bytes: x.size_bytes, attachment_id: x.attachment_id }, { ticket_id: ticket.ticket_id });
+    res.status(201).json({ attachment: attachmentMeta(x) });
+  });
+
+  /** Owner-facing help articles (published, audience "owner"), for the in-app help search. */
+  router.get('/help', async (req: StoreRequest, res: Response) => {
+    const q = s(req.query.q, 80);
+    const f: any = { status: 'published', audience: 'owner' };
+    if (q) f.$or = [{ title: { $regex: escapeRegex(q), $options: 'i' } }, { tags: { $regex: escapeRegex(q), $options: 'i' } }, { body: { $regex: escapeRegex(q), $options: 'i' } }];
+    const articles = await m.KbArticle.find(f).select('article_id slug title body module updatedAt').sort({ helpful: -1, updatedAt: -1 }).limit(20).lean();
+    res.json({ articles: articles.map((a: any) => ({ article_id: a.article_id, slug: a.slug, title: a.title, body: a.body, module: a.module, updated_at: a.updatedAt })) });
   });
 
   return router;

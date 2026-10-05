@@ -1,5 +1,8 @@
 import mongoose, { Connection, Schema } from 'mongoose';
 import { SCOPE_IDS } from './protocol';
+import { ROLES, LEGACY_ROLES } from './permissions';
+import { opsModels } from './models-ops';
+import { crmModels } from './models-crm';
 
 /**
  * InvyoX Cloud data. Built on an explicit connection so the cloud never shares a database
@@ -39,6 +42,9 @@ const StoreSchema = new Schema({
   registered_at: { type: Date },
   last_seen_at: { type: Date },
   health: { type: Schema.Types.Mixed, default: () => ({}) },
+  // ok | degraded — only changes are written to the CRM timeline (never one row per heartbeat)
+  health_state: { type: String, default: '' },
+  release_channel: { type: String, enum: ['internal', 'beta', 'stable'], default: 'stable' },
 }, { timestamps: true, minimize: false });
 
 const StoreDeviceSchema = new Schema({
@@ -49,6 +55,15 @@ const StoreDeviceSchema = new Schema({
   first_seen_at: { type: Date, required: true },
   last_seen_at: { type: Date, required: true },
   health: { type: Schema.Types.Mixed, default: () => ({}) },
+  // host = the computer running the InVenTO backend; counters/phones/tablets are its browser clients
+  kind: { type: String, enum: ['host', 'counter', 'phone', 'tablet'], default: 'host' },
+  label: { type: String, default: '' },
+  browser: { type: String, default: '' },
+  last_user: { name: String, role: String },
+  capabilities: { type: Schema.Types.Mixed, default: () => ({}) },
+  permissions: { type: Schema.Types.Mixed, default: () => ({}) },
+  printers: { type: [{ name: String, kind: String, connection: String, _id: false }], default: [] },
+  scanners: { type: [{ name: String, connection: String, _id: false }], default: [] },
 }, { timestamps: true, minimize: false });
 StoreDeviceSchema.index({ store_id: 1, device_id: 1 }, { unique: true });
 
@@ -77,8 +92,47 @@ const SupportTicketSchema = new Schema({
   opened_by: { type: Actor },
   last_activity_at: { type: Date, required: true },
   purge_at: { type: Date },   // set when resolved/closed, cleared when reopened (retention)
+  // ── support inbox (console only — never part of the owner's projection, see connector.ownerTicket) ──
+  assignee: { type: new Schema({ id: String, name: String }, { _id: false }), default: null },
+  team: { type: String, default: '' },
+  tags: { type: [String], default: [] },
+  sla_policy_id: { type: String, default: 'default' },
+  first_response_due_at: { type: Date },
+  resolution_due_at: { type: Date },
+  first_response_at: { type: Date },           // first human (agent) reply — AI acknowledgements never count
+  first_response_breached: { type: Boolean, default: false },
+  resolved_at: { type: Date },
+  sla_state: { type: String, enum: ['ok', 'at_risk', 'breached', 'met'], default: 'ok' },
+  reopen_count: { type: Number, default: 0 },
+  reopen_reason: { type: String, default: '' },
+  escalation_reason: { type: String, default: '' },
+  last_owner_message_at: { type: Date },
+  last_agent_reply_at: { type: Date },
+  internal_priority: { type: String, enum: ['', 'p1', 'p2', 'p3', 'p4'], default: '' },
+  follow_up_at: { type: Date },
+  duplicate_of: { type: String, default: '' },
+  app_version: { type: String, default: '' },
+  device_id: { type: String, default: '' },
+  affected_device_ids: { type: [String], default: [] },
+  account_id: { type: String, default: '' },
+  related: {
+    task_ids: { type: [String], default: [] },
+    deal_ids: { type: [String], default: [] },
+    engineering_issue_ids: { type: [String], default: [] },
+    insight_ids: { type: [String], default: [] },
+    known_issue_ids: { type: [String], default: [] },
+  },
+  channel: { type: String, enum: ['in_app', 'phone', 'whatsapp', 'email', 'walk_in'], default: 'in_app' },
 }, { timestamps: true, minimize: false });
 SupportTicketSchema.index({ purge_at: 1 }, { expireAfterSeconds: 0 });
+SupportTicketSchema.index({ 'assignee.id': 1, status: 1, last_activity_at: -1 });
+SupportTicketSchema.index({ team: 1, status: 1 });
+SupportTicketSchema.index({ tags: 1 });
+SupportTicketSchema.index({ status: 1, first_response_due_at: 1 });
+SupportTicketSchema.index({ status: 1, resolution_due_at: 1 });
+SupportTicketSchema.index({ account_id: 1, last_activity_at: -1 });
+SupportTicketSchema.index({ app_version: 1 });
+SupportTicketSchema.index({ last_activity_at: -1, _id: -1 });
 
 const SupportSessionSchema = new Schema({
   session_id: { type: String, required: true, unique: true },
@@ -120,8 +174,17 @@ const ConsoleAgentSchema = new Schema({
   email: { type: String, required: true, unique: true, lowercase: true },
   name: { type: String, required: true },
   password_hash: { type: String, required: true },
-  role: { type: String, enum: ['agent', 'admin'], default: 'agent' },  // admin may disable stores / rotate credentials
+  // Granular roles (src/permissions.ts); 'agent' is the pre-RBAC name for support_agent
+  role: { type: String, enum: [...ROLES, ...Object.keys(LEGACY_ROLES)], default: 'support_agent' },
   is_active: { type: Boolean, default: true },
+  mfa_enabled: { type: Boolean, default: false },
+  mfa_required: { type: Boolean, default: false },
+  mfa_secret_enc: { type: String, default: '' },       // sealed TOTP seed
+  mfa_pending_enc: { type: String, default: '' },      // seed being enrolled, until confirmed with a code
+  mfa_last_step: { type: Number, default: -1 },        // last accepted TOTP step (no code is accepted twice)
+  password_changed_at: { type: Date },
+  last_login_at: { type: Date },
+  last_login_ip: { type: String, default: '' },
 }, { timestamps: true });
 
 const CloudAuditSchema = new Schema({
@@ -132,9 +195,14 @@ const CloudAuditSchema = new Schema({
   command_id: String,
   ticket_id: String,
   details: { type: Schema.Types.Mixed, default: () => ({}) },
+  // Console actions: request id, console session, IP and user agent (never tokens or passwords)
+  meta: { type: Schema.Types.Mixed },
   purge_at: { type: Date },
 }, { timestamps: true, minimize: false });
 CloudAuditSchema.index({ createdAt: -1 });
+CloudAuditSchema.index({ 'actor.id': 1, createdAt: -1 });
+CloudAuditSchema.index({ action: 1, createdAt: -1 });
+CloudAuditSchema.index({ ticket_id: 1, createdAt: -1 });
 CloudAuditSchema.index({ purge_at: 1 }, { expireAfterSeconds: 0 });
 
 /**
@@ -162,6 +230,8 @@ const DiagnosticBundleSchema = new Schema({
   session_id: { type: String, required: true },
   requested_by: { type: Actor, required: true },
   ticket_id: { type: String, default: null },
+  // Which report command produced it (diagnostics.request, reconciliation.check, printer.test, …)
+  kind: { type: String, default: 'diagnostics.request', index: true },
   sections: { type: [String], default: [] },
   size_bytes: { type: Number, default: 0 },
   data: { type: Schema.Types.Mixed, required: true },
@@ -215,6 +285,8 @@ export const cloudModels = (conn: Connection) => ({
   DiagnosticBundle: conn.model('DiagnosticBundle', DiagnosticBundleSchema),
   PluginPackage: conn.model('PluginPackage', PluginPackageSchema),
   StorePlugin: conn.model('StorePlugin', StorePluginSchema),
+  ...opsModels(conn),
+  ...crmModels(conn),
 });
 
 export type CloudModels = ReturnType<typeof cloudModels>;

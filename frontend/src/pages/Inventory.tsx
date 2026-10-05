@@ -4,18 +4,18 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import Topbar from '../components/Layout/Topbar';
 import { inventoryAPI, tagAPI, apiError } from '../services/api';
-import { useSettings, useCan } from '../hooks/useSettings';
+import { useSettings, useCan, useCurrentUser, useItemTypes } from '../hooks/useSettings';
 import { useLiveVersion } from '../hooks/useLive';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { scanSound } from '../utils/scanFeedback';
 import {
-  CATEGORY_LABELS, DEFAULT_PURITY, PURITY_OPTIONS, SUB_CATEGORIES, formatINR, rateFor, makingFor,
+  CATEGORY_LABELS, DEFAULT_PURITY, PURITY_OPTIONS, formatINR, rateFor, makingFor, typeLabel,
 } from '../utils/business';
 import { Plus, Search, Edit, Tag, Package, Key, Trash2, AlertTriangle } from 'lucide-react';
 
-const emptyForm = (category: string) => ({
+const emptyForm = (category: string, type = 'necklace') => ({
   category,
-  sub_category: 'necklace',
+  sub_category: type,   // the store's first item type
   item_name: '',
   huid: '',
   purity: DEFAULT_PURITY[category] || '22K',
@@ -41,6 +41,8 @@ export default function Inventory() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const can = useCan();
+  const itemTypes = useItemTypes();
+  const isOwner = useCurrentUser()?.role === 'admin';
   const canEdit = can('inventory_edit');
   const canDelete = can('inventory_delete');
 
@@ -69,7 +71,7 @@ export default function Inventory() {
   }, !showModal);
   const [editItem, setEditItem] = useState<any>(null);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState<FormState>(emptyForm(settings.categories[0]));
+  const [form, setForm] = useState<FormState>(emptyForm(settings.categories[0], itemTypes[0]?.id));
   const inventoryVersion = useLiveVersion('inventory');
 
   useEffect(() => {
@@ -172,7 +174,7 @@ export default function Inventory() {
 
   const openNew = () => {
     setEditItem(null);
-    setForm(emptyForm(filter !== 'all' ? filter : settings.categories[0]));
+    setForm(emptyForm(filter !== 'all' ? filter : settings.categories[0], itemTypes[0]?.id));
     setShowModal(true);
   };
 
@@ -272,7 +274,7 @@ export default function Inventory() {
                   <td style={{ fontWeight: 600, color: 'var(--text-gold)', fontFamily: 'monospace' }}>{item.item_code}</td>
                   <td>
                     <div style={{ fontWeight: 500 }}>{item.item_name}</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', textTransform: 'capitalize' }}>{item.sub_category}{item.location ? ` · ${item.location}` : ''}</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', }}>{typeLabel(itemTypes, item.sub_category)}{item.location ? ` · ${item.location}` : ''}</div>
                   </td>
                   <td><span className={`cell-category ${item.category}`}>{item.category}</span></td>
                   <td>{item.purity}</td>
@@ -334,9 +336,14 @@ export default function Inventory() {
                     <input className="form-input" value={form.item_name} onChange={e => set('item_name', e.target.value)} placeholder="e.g. Temple design necklace" autoFocus />
                   </div>
                   <div className="form-group" style={{ gridColumn: 'span 4' }}>
-                    <label className="form-label">Type</label>
+                    <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>Type</span>
+                      {isOwner && <button type="button" className="link-button" onClick={() => navigate('/settings?tab=types')}>Manage types</button>}
+                    </label>
                     <select className="form-select" value={form.sub_category} onChange={e => set('sub_category', e.target.value)}>
-                      {SUB_CATEGORIES.map(sub => <option key={sub} value={sub}>{sub.charAt(0).toUpperCase() + sub.slice(1)}</option>)}
+                      {itemTypes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                      {/* An item whose type was deleted later keeps it until changed */}
+                      {form.sub_category && !itemTypes.some(t => t.id === form.sub_category) && <option value={form.sub_category}>{typeLabel(itemTypes, form.sub_category)} (removed type)</option>}
                     </select>
                   </div>
 

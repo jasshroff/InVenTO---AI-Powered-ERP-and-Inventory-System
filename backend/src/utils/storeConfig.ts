@@ -137,6 +137,26 @@ export const DEFAULT_CONSENTS = {
 };
 const DEVICE_STATES = ['granted', 'denied', 'unavailable', 'skipped'] as const;
 
+/**
+ * Item types the owner can add, rename, reorder and delete (Settings → Item types). Items store the
+ * type's `id`, so renaming relabels existing stock. Each type carries the GST HSN code used on invoices.
+ */
+export const HSN_CHOICES: Record<string, string> = {
+  '7113': 'Jewellery of precious metal',
+  '7114': "Goldsmiths' / silversmiths' wares (idols, utensils, articles)",
+  '7116': 'Articles of pearls / precious stones',
+  '7117': 'Imitation jewellery',
+  '7118': 'Coins',
+};
+const typeDefaults: [string, string, string][] = [
+  ['necklace', 'Necklace', '7113'], ['ring', 'Ring', '7113'], ['bangle', 'Bangle', '7113'], ['bracelet', 'Bracelet', '7113'],
+  ['earring', 'Earring', '7113'], ['pendant', 'Pendant', '7113'], ['chain', 'Chain', '7113'], ['mangalsutra', 'Mangalsutra', '7113'],
+  ['anklet', 'Anklet', '7113'], ['nose pin', 'Nose pin', '7113'], ['gold coin', 'Gold coin', '7118'], ['idol / article', 'Idol / article', '7114'],
+  ['other', 'Other', '7113'],
+];
+export const DEFAULT_ITEM_TYPES = typeDefaults.map(([id, name, hsn]) => ({ id, name, hsn }));
+export type ItemType = (typeof DEFAULT_ITEM_TYPES)[number];
+
 // ───────────────────────────── merging ─────────────────────────────
 
 const plain = (v: any) => (v && typeof v === 'object' && typeof v.toObject === 'function' ? v.toObject() : v) || {};
@@ -158,6 +178,21 @@ export const tagFormatOf = (s: any) => {
 };
 /** Older installs (set up before consents existed) keep diagnostics and add-ons allowed. */
 export const consentsOf = (s: any): typeof DEFAULT_CONSENTS => ({ ...DEFAULT_CONSENTS, ...plain(s?.consents) });
+export const itemTypesOf = (s: any): ItemType[] => {
+  const saved = Array.isArray(s?.item_types) ? s.item_types.map(plain) : [];
+  return saved.length ? saved : DEFAULT_ITEM_TYPES;
+};
+
+/** HSN for an item type id (or legacy free-text type), falling back to the name-based rule. */
+export const hsnForType = (s: any, sub?: string): string => {
+  const key = String(sub || '').toLowerCase();
+  const t = itemTypesOf(s).find(x => x.id === key || x.name.toLowerCase() === key);
+  if (t && HSN_CHOICES[t.hsn]) return t.hsn;
+  if (key.includes('coin')) return '7118';
+  if (key.includes('idol') || key.includes('article')) return '7114';
+  return '7113';
+};
+
 export const supportPreferencesOf = (s: any): typeof DEFAULT_SUPPORT_PREFERENCES => ({ ...DEFAULT_SUPPORT_PREFERENCES, ...plain(s?.support_preferences) });
 export const appearanceOf = (s: any): typeof DEFAULT_APPEARANCE => ({ ...DEFAULT_APPEARANCE, ...plain(s?.appearance) });
 /** Permissions that existed before `known` was recorded with a saved role table. */
@@ -349,6 +384,29 @@ export const sanitizeConsents = (input: any, current: any) => {
   return out;
 };
 
+const typeId = (v: string) => v.toLowerCase().replace(/[^a-z0-9 /&-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 40);
+
+export const sanitizeItemTypes = (input: any, errors: string[]) => {
+  if (!Array.isArray(input)) { errors.push('Item types must be a list.'); return []; }
+  if (!input.length) { errors.push('Keep at least one item type.'); return []; }
+  if (input.length > 60) errors.push('At most 60 item types.');
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  return input.slice(0, 60).map((t: any, i: number) => {
+    const name = str(t?.name, 40);
+    // Existing types keep their id when renamed (so stock keeps its type); new ones get one from the name
+    let id = typeId(String(t?.id || '')) || typeId(name) || `type ${i + 1}`;
+    while (seenIds.has(id)) id = `${id} ${i}`.slice(0, 40);
+    seenIds.add(id);
+    if (!name) errors.push(`Item type ${i + 1} needs a name.`);
+    else if (seenNames.has(name.toLowerCase())) errors.push(`"${name}" is listed twice.`);
+    seenNames.add(name.toLowerCase());
+    const hsn = String(t?.hsn || '7113');
+    if (!HSN_CHOICES[hsn]) errors.push(`"${name}": HSN must be one of ${Object.keys(HSN_CHOICES).join(', ')}.`);
+    return { id, name, hsn: HSN_CHOICES[hsn] ? hsn : '7113' };
+  });
+};
+
 export const sanitizeMessageTemplates = (input: any, errors: string[]) => {
   if (!Array.isArray(input)) { errors.push('Message templates must be a list.'); return []; }
   const seen = new Set<string>();
@@ -375,6 +433,7 @@ export const storeConfig = (s: any) => ({
   message_templates: messageTemplatesOf(s),
   support_preferences: supportPreferencesOf(s),
   consents: consentsOf(s),
+  item_types: itemTypesOf(s),
 });
 
 export const permissionCatalog = () => Object.entries(PERMISSIONS).map(([id, p]) => ({ id, label: p.label, group: p.group }));

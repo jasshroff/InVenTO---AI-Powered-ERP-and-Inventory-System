@@ -18,6 +18,28 @@ export const SUB_CATEGORIES = [
   'mangalsutra', 'anklet', 'nose pin', 'gold coin', 'idol / article', 'other',
 ];
 
+/** An item type the owner manages in Settings → Item types; stock stores the `id`. */
+export interface ItemType { id: string; name: string; hsn: string }
+
+export const HSN_CHOICES: Record<string, string> = {
+  '7113': 'Jewellery of precious metal',
+  '7114': "Goldsmiths' / silversmiths' wares (idols, utensils, articles)",
+  '7116': 'Articles of pearls / precious stones',
+  '7117': 'Imitation jewellery',
+  '7118': 'Coins',
+};
+
+const pretty = (id: string) => (id ? id.charAt(0).toUpperCase() + id.slice(1) : '—');
+
+/** Built-in types, used until the store's own list loads. */
+export const DEFAULT_ITEM_TYPES: ItemType[] = SUB_CATEGORIES.map(id => ({
+  id, name: pretty(id), hsn: id.includes('coin') ? '7118' : id.includes('idol') ? '7114' : '7113',
+}));
+
+/** Display name for a stored type id (types deleted later still show their old name nicely). */
+export const typeLabel = (types: ItemType[] | undefined, id?: string) =>
+  (types || DEFAULT_ITEM_TYPES).find(t => t.id === id)?.name || pretty(String(id || ''));
+
 export const RATE_FIELDS: { key: keyof MetalRates; label: string; category: string }[] = [
   { key: 'gold_24k', label: 'Gold 24K (999)', category: 'gold' },
   { key: 'gold_22k', label: 'Gold 22K (916)', category: 'gold' },

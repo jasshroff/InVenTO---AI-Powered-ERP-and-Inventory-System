@@ -11,7 +11,7 @@ import { redemptionValue } from '../services/schemes';
 import { nextSequence } from '../models/Counter';
 import { AuthRequest, authenticate, authorize, allow, can } from '../middleware/auth';
 import { getSettings } from '../utils/settings';
-import { billingRulesOf, billMetalOf, billPrefix, cashLimitOf, modulesOf, roleCan, roundTotal, rupees } from '../utils/storeConfig';
+import { billingRulesOf, billMetalOf, billPrefix, cashLimitOf, hsnForType, modulesOf, roleCan, roundTotal, rupees } from '../utils/storeConfig';
 import type { BillMetal } from '../utils/storeConfig';
 import { rateFor, priceItem, round2 } from '../utils/pricing';
 import { escapeRegex, financialYear, guardObjectIdParam, PAN_RE, stateCodeFor, toNumber } from '../utils/validation';
@@ -361,6 +361,7 @@ router.post('/', authenticate, async (req: AuthRequest, res: Response): Promise<
         item_name: stock.item_name,
         category: stock.category,
         sub_category: stock.sub_category,
+        hsn: hsnForType(settings, stock.sub_category),   // frozen on the bill
         huid: stock.huid,
         purity: stock.purity,
         gross_weight: stock.gross_weight,

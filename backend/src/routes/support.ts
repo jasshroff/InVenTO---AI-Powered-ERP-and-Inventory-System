@@ -8,8 +8,9 @@ import '../plugins/handlers';
 import { AuditEvent, RemoteCommand, SupportSession } from '../support/models';
 import { applyAsOwner, decideCommand, rollback } from '../support/commands';
 import {
-  CloudError, connectorStatus, enroll, kickConnector, listTickets, revokeSession, sendSupportMessage, sessionView, startSession,
+  CloudError, connectorStatus, enroll, kickConnector, listTickets, registerClientDevice, revokeSession, searchHelp, sendAttachment, sendSupportMessage, sessionView, startSession,
 } from '../support/connector';
+import { recordError } from '../support/diagnostics';
 
 /**
  * InvyoX support, as the store owner sees it: chat/tickets, Support Sessions (one-time code +
@@ -89,6 +90,37 @@ router.get('/tickets', authorize('admin', 'manager'), handle(async (_req, res) =
 router.post('/tickets/messages', authorize('admin', 'manager'), handle(async (req, res) => {
   const out = await sendSupportMessage(owner(req), req.body || {});
   res.status(out.queued ? 202 : 201).json(out);
+}));
+
+// POST /api/support/tickets/:id/attachments — owner shares a photo/screenshot/PDF (explicit consent)
+router.post('/tickets/:id/attachments', authorize('admin', 'manager'), handle(async (req, res) => {
+  res.status(201).json(await sendAttachment(owner(req), req.params.id, req.body || {}));
+}));
+
+// GET /api/support/help?q= — InvyoX help articles for owners
+router.get('/help', authorize('admin', 'manager'), handle(async (req, res) => {
+  res.json(await searchHelp(req.query.q));
+}));
+
+// ───────────── this device & client errors (any signed-in user) ─────────────
+
+// POST /api/support/device — a counter/phone/tablet reports itself (device facts only)
+router.post('/device', handle(async (req, res) => {
+  res.json(await registerClientDevice({ full_name: req.user!.full_name, role: req.user!.role }, req.body));
+}));
+
+const clientErrorHits = new Map<string, number[]>();
+// POST /api/support/client-errors — browser errors, redacted, kept for diagnostic reports
+router.post('/client-errors', handle(async (req, res) => {
+  const key = String(req.user!.id);
+  const recent = (clientErrorHits.get(key) || []).filter(t => Date.now() - t < 60_000);
+  if (recent.length >= 20) { res.status(429).json({ error: 'Too many error reports.' }); return; }
+  clientErrorHits.set(key, [...recent, Date.now()]);
+  if (clientErrorHits.size > 5000) clientErrorHits.clear();
+  const page = String(req.body?.page ?? '').slice(0, 80);
+  const message = String(req.body?.message ?? '').slice(0, 300);
+  if (message) recordError(`[browser${page ? ` ${page}` : ''}] ${message}`);
+  res.status(204).end();
 }));
 
 // ───────────── support sessions ─────────────

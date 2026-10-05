@@ -15,6 +15,8 @@ export const hsnFor = (subCategory?: string): string => {
 export const HSN_DESCRIPTIONS: Record<string, string> = {
   '7113': 'Articles of jewellery of precious metal',
   '7114': "Articles of goldsmiths' or silversmiths' wares",
+  '7116': 'Articles of natural or cultured pearls, precious or semi-precious stones',
+  '7117': 'Imitation jewellery',
   '7118': 'Coins',
 };
 

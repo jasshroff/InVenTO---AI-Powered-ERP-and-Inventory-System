@@ -71,7 +71,7 @@ export default function InvoiceDocument({ invoice, store, format: f, copyLabel }
     switch (key) {
       case 'type': return <strong>{typeCode(item.category)}</strong>;
       case 'item_code': return item.item_code || '—';
-      case 'hsn': return hsnFor(item.sub_category);
+      case 'hsn': return hsnFor(item.sub_category, (store as { item_types?: { id: string; name: string; hsn: string }[] }).item_types, item.hsn);
       case 'huid': return <span style={{ fontFamily: 'monospace', fontSize: '0.9em' }}>{item.huid || '—'}</span>;
       case 'purity': return metalPurity(item);
       case 'gross_wt': return wt(item.gross_weight);
@@ -241,7 +241,7 @@ export default function InvoiceDocument({ invoice, store, format: f, copyLabel }
               <div className="inv-line-top"><span>{idx + 1}. {item.item_name}</span><strong>{formatINR(item.item_total)}</strong></div>
               <div className="inv-line-sub">
                 {[col('purity') && metalPurity(item), col('net_wt') && `${wt(item.net_weight)}g`, col('rate') && `@${formatINR(item.metal_rate, 0)}/g`,
-                  col('making') && `MC ${formatINR(item.making_charge, 0)}`, col('huid') && item.huid && `HUID ${item.huid}`, col('hsn') && `HSN ${hsnFor(item.sub_category)}`]
+                  col('making') && `MC ${formatINR(item.making_charge, 0)}`, col('huid') && item.huid && `HUID ${item.huid}`, col('hsn') && `HSN ${hsnFor(item.sub_category, (store as { item_types?: { id: string; name: string; hsn: string }[] }).item_types, item.hsn)}`]
                   .filter(Boolean).join(' · ')}
               </div>
             </div>

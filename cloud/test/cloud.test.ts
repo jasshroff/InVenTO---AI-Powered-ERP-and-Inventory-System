@@ -41,7 +41,7 @@ const register = (install_id: string, keys = newStoreKeys(), timestamp = Date.no
 
 const agentToken = async (email: string, role: 'agent' | 'admin' = 'agent') => {
   await ctx.m.ConsoleAgent.create({ email, name: email.split('@')[0], role, password_hash: await bcrypt.hash('correct horse battery', 4) });
-  return (await req('POST', '/v1/console/login', { email, password: 'correct horse battery' })).body.token as string;
+  return (await req('POST', '/v1/console/login', { email, password: 'correct horse battery', client: 'api' })).body.token as string;
 };
 
 const openSession = async (token: string, code: string, scopes: string[], minutes = 30) => {
@@ -57,7 +57,7 @@ describe('InvyoX Cloud', { skip }, () => {
   before(async () => {
     mongo = await startMongo();
     conn = await mongoose.createConnection(mongo.uri('cloud_test')).asPromise();
-    const built = await createCloudApp({ conn, jwtSecret: 'test-secret', heartbeatIntervalS: 60, requireSoftwareId: false, registerLimit: { max: 1000, windowMs: 60_000 } });
+    const built = await createCloudApp({ conn, jwtSecret: 'test-secret', heartbeatIntervalS: 60, requireSoftwareId: false, registerLimit: { max: 1000, windowMs: 60_000 }, workers: false });
     ctx = built.ctx;
     server = built.app.listen(0);
     base = `http://127.0.0.1:${(server.address() as any).port}`;
@@ -425,7 +425,7 @@ describe('InvyoX Cloud', { skip }, () => {
       assert.equal((await req('GET', '/v1/console/tickets?category=bug', undefined, agent)).body.tickets.filter((t: any) => t.store_id === body.store_id).length, 0);
       await req('POST', `/v1/console/tickets/${r.body.ticket.ticket_id}/reply`, { body: 'Set margin to 2mm in Settings' }, agent);
       const owner = await req('GET', '/v1/connector/tickets', undefined, body.connector_token);
-      assert.equal(owner.body.tickets[0].status, 'in_progress');
+      assert.equal(owner.body.tickets[0].status, 'waiting_on_owner', 'an agent reply waits on the owner by default');
       assert.equal(owner.body.tickets[0].messages.at(-1).author.kind, 'agent');
     });
 

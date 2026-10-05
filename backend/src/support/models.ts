@@ -189,7 +189,27 @@ const TicketCacheSchema = new Schema({
   last_activity_at: Date,
 }, { timestamps: true, collection: 'support_ticket_cache', minimize: false });
 
+/**
+ * Counters, phones and tablets that use this installation (each browser that signs in reports itself).
+ * Device facts only — reported to InvyoX in the heartbeat so support can see "only counter 2 fails".
+ */
+const ClientDeviceSchema = new Schema({
+  device_id: { type: String, required: true, unique: true },
+  kind: { type: String, enum: ['counter', 'phone', 'tablet'], default: 'counter' },
+  label: { type: String, default: '' },
+  platform: { type: String, default: '' },
+  browser: { type: String, default: '' },
+  app_version: { type: String, default: '' },
+  last_user: { name: String, role: String },
+  capabilities: { type: Schema.Types.Mixed, default: () => ({}) },
+  permissions: { type: Schema.Types.Mixed, default: () => ({}) },
+  printers: { type: [{ name: String, kind: String, connection: String, _id: false }], default: [] },
+  scanners: { type: [{ name: String, connection: String, _id: false }], default: [] },
+  last_seen_at: { type: Date, required: true },
+}, { timestamps: true, collection: 'support_client_devices', minimize: false });
+
 export const ConnectorState = mongoose.model<IConnectorState>('SupportConnector', ConnectorStateSchema);
+export const ClientDevice = mongoose.model('SupportClientDevice', ClientDeviceSchema);
 export const SupportSession = mongoose.model<ISupportSession>('SupportSession', SupportSessionSchema);
 export const RemoteCommand = mongoose.model<IRemoteCommand>('RemoteCommand', RemoteCommandSchema);
 export const AuditEvent = mongoose.model<IAuditEvent>('SupportAuditEvent', AuditEventSchema);

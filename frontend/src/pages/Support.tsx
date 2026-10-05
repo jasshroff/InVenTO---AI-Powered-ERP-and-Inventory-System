@@ -2,26 +2,27 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSelector } from 'react-redux';
 import { useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { LifeBuoy, Send, ShieldCheck, ShieldOff, RotateCcw, RefreshCw, Check, X, WifiOff, Copy, KeyRound } from 'lucide-react';
+import { LifeBuoy, Send, ShieldCheck, ShieldOff, RotateCcw, RefreshCw, Check, X, WifiOff, Copy, KeyRound, Paperclip, Search, Monitor } from 'lucide-react';
 import Topbar from '../components/Layout/Topbar';
 import type { RootState } from '../store';
 import { supportAPI, apiError } from '../services/api';
 import { useLiveVersion } from '../hooks/useLive';
-
-type Tab = 'chat' | 'session' | 'history' | 'preferences' | 'licence';
+import { type SupportTab as Tab, needsUrlFix, resolveSupportTab, tabParam } from '../utils/supportTabs';
+import { browserName, deviceId, deviceKind, deviceLabel, reportDevice, setDeviceLabel } from '../utils/deviceReport';
 
 interface Actor { kind: string; id?: string; name?: string }
 interface Connector {
-  status: string; online: boolean; needs_software_id?: boolean; activated?: boolean; plan?: string; store_id?: string; software_id?: string; last_heartbeat_at?: string;
+  status: string; online: boolean; config_error?: string; needs_software_id?: boolean; activated?: boolean; plan?: string; store_id?: string; software_id?: string; last_heartbeat_at?: string;
   licence?: { required: boolean; suspended: boolean; message: string; valid_until: string | null }; last_error: string; queued_events: number; cloud_key_fingerprint: string;
 }
 type Preferences = Record<string, string>;
 interface Consents { diagnostics: boolean; addons: boolean; camera: string; microphone: string; accepted_at: string | null; accepted_by: string }
 interface Status { connector: Connector; preferences: Preferences; consents?: Consents; scopes: Record<string, string> }
 interface Message { message_id: string; author: Actor; body: string; at: string }
+interface Attachment { attachment_id: string; filename: string; content_type: string; size_bytes: number; source: string; created_at: string }
 interface Ticket {
   ticket_id: string; number: number; subject: string; category: string; module: string; severity: string; status: string;
-  last_activity_at: string; messages: Message[];
+  last_activity_at: string; messages: Message[]; attachments?: Attachment[];
 }
 interface Queued { client_message_id: string; ticket_id: string | null; body: string; status: string }
 interface Session {
@@ -65,9 +66,15 @@ export default function Support() {
   const user = useSelector((s: RootState) => s.auth.user);
   const isOwner = user?.role === 'admin';
   const liveVersion = useLiveVersion('support');
-  const [search] = useSearchParams();
-  const wanted = search.get('tab') as Tab | null;
-  const [tab, setTab] = useState<Tab>(wanted && (isOwner || wanted === 'chat') ? wanted : 'chat');
+  // The tab lives in the URL (?tab=…), so links, refresh and back/forward all work while the page is open
+  const [search, setSearch] = useSearchParams();
+  const wanted = search.get('tab');
+  const tab = resolveSupportTab(wanted, isOwner);
+  const setTab = (t: Tab) => setSearch(prev => { const next = new URLSearchParams(prev); const v = tabParam(t); if (v) next.set('tab', v); else next.delete('tab'); return next; });
+  useEffect(() => {
+    // Unknown or not-allowed tabs fall back to chat; fix the address bar without adding history
+    if (user && needsUrlFix(wanted, tab)) setSearch(prev => { const next = new URLSearchParams(prev); const v = tabParam(tab); if (v) next.set('tab', v); else next.delete('tab'); return next; }, { replace: true });
+  }, [user, wanted, tab, setSearch]);
   const [status, setStatus] = useState<Status | null>(null);
 
   const loadStatus = useCallback(() => {
@@ -91,6 +98,7 @@ export default function Support() {
           ? <EnrollBanner isOwner={isOwner} onDone={loadStatus} />
           : <ConnectionBanner status={status?.connector} isOwner={isOwner} onRetry={async () => { await supportAPI.connect(); setTimeout(loadStatus, 2500); }} />}
         {status?.connector.software_id && <SoftwareIdStrip id={status.connector.software_id} />}
+        <ThisDevice />
         <div className="filter-bar settings-tabs">
           {tabs.map(t => (
             <button key={t.id} className={`filter-chip ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)}>{t.label}</button>
@@ -145,6 +153,9 @@ function EnrollBanner({ isOwner, onDone }: { isOwner: boolean; onDone: () => voi
 
 function ConnectionBanner({ status, isOwner, onRetry }: { status?: Connector; isOwner: boolean; onRetry: () => void }) {
   if (!status) return null;
+  if (status.status === 'config_error') {
+    return <div className="alert-banner warning"><ShieldOff size={16} /> InvyoX connection is misconfigured: {status.config_error} Ask whoever installed InVenTO to fix INVYOX_CLOUD_URL.</div>;
+  }
   if (status.status === 'not_configured') {
     return <div className="alert-banner info"><LifeBuoy size={16} /> This installation is not connected to InvyoX Cloud. Everything in the store works as usual; online support is unavailable.</div>;
   }
@@ -196,7 +207,7 @@ function ChatTab({ liveVersion }: { liveVersion: number }) {
     if (!text.trim()) return;
     setSending(true);
     try {
-      const r = await supportAPI.sendMessage({ body: text, ticket_id: selected || undefined, page: '/support' });
+      const r = await supportAPI.sendMessage({ body: text, ticket_id: selected || undefined, page: '/support', device_id: deviceId() });
       setText('');
       if (r.data.queued) toast('Saved — it will be sent to InvyoX when the internet is back', { icon: '📮' });
       else if (r.data.ticket) { setSelected(r.data.ticket.ticket_id); toast.success(selected ? 'Sent' : `Request #${r.data.ticket.number} created`); }
@@ -242,6 +253,12 @@ function ChatTab({ liveVersion }: { liveVersion: number }) {
                 </div>
               ))}
             </div>
+            {!!ticket.attachments?.length && (
+              <div className="field-hint" style={{ margin: '8px 0' }}>
+                <Paperclip size={12} /> Shared files: {ticket.attachments.map(a => `${a.filename} (${Math.max(1, Math.round(a.size_bytes / 1024))} KB, ${a.source === 'owner' ? 'you' : 'InvyoX'})`).join(' · ')}
+              </div>
+            )}
+            {!data.offline && <AttachBox ticketId={ticket.ticket_id} onDone={load} />}
           </>
         ) : (
           <>
@@ -249,6 +266,7 @@ function ChatTab({ liveVersion }: { liveVersion: number }) {
             <p className="field-hint" style={{ marginBottom: 12 }}>
               Your message goes to InvyoX support with your app version and the screen you're on — never your customers, stock or bills.
             </p>
+            <HelpSearch />
             {queuedHere.map(q => (
               <div key={q.client_message_id} className="support-msg mine pending">
                 <div className="support-msg-meta">{q.status === 'failed' ? 'Could not send' : 'Waiting to send…'}</div>
@@ -263,6 +281,89 @@ function ChatTab({ liveVersion }: { liveVersion: number }) {
           <button className="btn btn-primary" disabled={sending || !text.trim()} onClick={send}><Send size={16} /> Send</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Share a photo, screenshot or PDF with support — only after the owner ticks the consent box. */
+function AttachBox({ ticketId, onDone }: { ticketId: string; onDone: () => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const upload = async () => {
+    if (!file) return;
+    if (file.size > 2_500_000) { toast.error('Files can be at most 2.5 MB. Take a smaller photo or crop it.'); return; }
+    setBusy(true);
+    try {
+      const data_base64 = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result).split(',')[1] || '');
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(file);
+      });
+      await supportAPI.attach(ticketId, { filename: file.name, content_type: file.type, data_base64, consent });
+      toast.success('File shared with InvyoX');
+      setFile(null); setConsent(false); onDone();
+    } catch (err) { toast.error(apiError(err, 'Could not share the file.')); } finally { setBusy(false); }
+  };
+  return (
+    <div className="support-attach">
+      <label className="btn btn-ghost btn-sm">
+        <Paperclip size={14} /> {file ? file.name : 'Attach a photo or PDF'}
+        <input type="file" accept="image/png,image/jpeg,image/webp,application/pdf,text/plain" hidden onChange={e => setFile(e.target.files?.[0] || null)} />
+      </label>
+      {file && (
+        <>
+          <label className="support-scope" style={{ margin: 0 }}>
+            <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />
+            <span>I agree to share this file with InvyoX support for this request. Avoid photos showing customer details.</span>
+          </label>
+          <button className="btn btn-primary btn-sm" disabled={busy || !consent} onClick={upload}>Share file</button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Search InvyoX help articles before (or instead of) opening a request. */
+function HelpSearch() {
+  const [q, setQ] = useState('');
+  const [results, setResults] = useState<{ article_id: string; title: string; body: string }[] | null>(null);
+  const [open, setOpen] = useState<string | null>(null);
+  const run = async () => {
+    if (!q.trim()) return;
+    try {
+      const r = await supportAPI.help(q);
+      setResults(r.data.articles || []);
+      if (r.data.offline) toast('Help articles need a connection to InvyoX', { icon: '📶' });
+    } catch (err) { toast.error(apiError(err)); }
+  };
+  return (
+    <div className="support-help">
+      <div style={{ display: 'flex', gap: 8 }}>
+        <input className="form-input" value={q} placeholder="Search help, e.g. printer margin" onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') run(); }} />
+        <button className="btn btn-secondary btn-sm" onClick={run}><Search size={14} /> Search</button>
+      </div>
+      {results && (results.length ? results.map(a => (
+        <div key={a.article_id} className="support-live">
+          <button className="btn btn-ghost btn-sm" onClick={() => setOpen(open === a.article_id ? null : a.article_id)}><strong>{a.title}</strong></button>
+          {open === a.article_id && <div style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>{a.body}</div>}
+        </div>
+      )) : <p className="field-hint">No help articles matched. Describe the problem below and InvyoX will reply.</p>)}
+    </div>
+  );
+}
+
+/** Name this counter/phone/tablet so InvyoX support can tell devices apart ("Counter 2"). */
+function ThisDevice() {
+  const [label, setLabel] = useState(deviceLabel());
+  const save = async () => { setDeviceLabel(label.trim()); await reportDevice(); toast.success('Device name saved'); };
+  return (
+    <div className="software-id-strip">
+      <Monitor size={14} />
+      <span className="field-hint">This device: {deviceKind()} · {browserName()}</span>
+      <input className="form-input" style={{ maxWidth: 200 }} value={label} maxLength={60} placeholder="e.g. Counter 2" onChange={e => setLabel(e.target.value)} />
+      <button className="btn btn-ghost btn-sm" onClick={save}>Save name</button>
     </div>
   );
 }
@@ -418,7 +519,18 @@ const ACTION_LABELS: Record<string, string> = {
   'plugin.uninstall.rollback': 'Restored a removed add-on',
   'plugin.set_enabled': 'Switched an add-on on/off',
   'plugin.set_enabled.rollback': 'Undid an add-on switch',
+  'reconciliation.check': 'Checked that bills, payments and accounts add up (nothing changed)',
+  'printer.test': 'Checked the print setup (nothing printed or changed)',
+  'settings.diff': 'Compared your settings with the defaults (nothing changed)',
+  'backup.verify': 'Checked your backups are readable (nothing changed)',
+  'migration.status': 'Checked the database structure (nothing changed)',
+  'licence.refresh': 'Re-checked the licence',
+  'cache.clear': 'Reloaded settings from the database',
+  'ticket.attachment_shared': 'You shared a file with InvyoX support',
 };
+
+/** Read-only reports: the owner can open exactly what was shared. */
+const REPORT_ACTIONS = new Set(['diagnostics.request', 'reconciliation.check', 'printer.test', 'settings.diff', 'backup.verify', 'migration.status', 'licence.refresh', 'cache.clear']);
 
 /** Add-on snapshots: "Staff-wise sales 1.1.0 (on)" instead of the whole package. */
 const describePlugin = (v: unknown) => {
@@ -467,7 +579,7 @@ function HistoryTab({ liveVersion }: { liveVersion: number }) {
                   <td>{when(e.createdAt)}</td>
                   <td>{who(e.actor)}</td>
                   <td>{ACTION_LABELS[e.action] || words(e.action)}{e.rolled_back_at && <span className="badge badge-info" style={{ marginLeft: 6 }}>undone</span>}</td>
-                  <td className="support-change">{e.action === 'diagnostics.request'
+                  <td className="support-change">{REPORT_ACTIONS.has(e.action)
                     ? <details><summary>See exactly what was shared</summary><pre className="support-report">{JSON.stringify(e.new_value, null, 2)}</pre></details>
                     : e.action.startsWith('plugin.') ? <>{describePlugin(e.old_value)} → <strong>{describePlugin(e.new_value)}</strong></>
                     : e.old_value !== undefined || e.new_value !== undefined ? <>{describeValue(e.old_value)} → <strong>{describeValue(e.new_value)}</strong></> : '—'}</td>
