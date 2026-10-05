@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Plus, RotateCcw, Trash2, Check } from 'lucide-react';
+import { Plus, RotateCcw, Trash2, Check, ArrowUp, ArrowDown } from 'lucide-react';
 import { Field } from '../StoreForm';
 import InvoiceDocument from '../InvoiceDocument';
 import TagCard from '../TagCard';
 import { SAMPLE_INVOICE, SAMPLE_TAG } from '../../utils/invoice';
 import { applyTheme } from '../../utils/theme';
 import type { StoreFormState } from '../storeFormUtils';
-import { formatINR } from '../../utils/business';
+import { formatINR, DEFAULT_ITEM_TYPES, HSN_CHOICES } from '../../utils/business';
+import type { ItemType } from '../../utils/business';
 import { PAYMENT_MODES } from '../../utils/payments';
 
 type SetField = (key: string, value: any) => void;
@@ -443,6 +444,55 @@ export function MessagesSection({ form, set, defaults }: Props & { defaults: { i
       <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => set('message_templates', [...list, { id: `custom_${Date.now()}`, name: 'New template', body: 'Dear {name}, ' }])}><Plus size={14} /> Add template</button>
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => { if (confirm('Replace all templates with the built-in ones?')) set('message_templates', defaults); }}><RotateCcw size={14} /> Reset to built-in</button>
+      </div>
+    </>
+  );
+}
+
+// ───────────────────────────── Item types ─────────────────────────────
+
+/** Add, rename, reorder and delete the item types used for stock (e.g. Kada, Toe ring, Silver utensil). */
+export function ItemTypesSection({ form, set }: Props) {
+  const list: ItemType[] = form.item_types?.length ? form.item_types : DEFAULT_ITEM_TYPES;
+  const save = (next: ItemType[]) => set('item_types', next);
+  const update = (i: number, key: keyof ItemType, value: string) => save(list.map((t, j) => (j === i ? { ...t, [key]: value } : t)));
+  const move = (i: number, by: number) => {
+    const next = [...list];
+    const [t] = next.splice(i, 1);
+    next.splice(i + by, 0, t);
+    save(next);
+  };
+  const remove = (i: number) => {
+    if (list.length === 1) return;
+    if (!confirm(`Delete "${list[i].name}"? Stock already of this type keeps it until you change it; it just won't be offered for new items.`)) return;
+    save(list.filter((_, j) => j !== i));
+  };
+  return (
+    <>
+      <p className="field-hint" style={{ marginBottom: 16 }}>
+        Types appear when adding stock and orders, in that order. Renaming a type relabels the stock that already uses it.
+        The HSN code is printed on tax invoices and used in GSTR-1; bills already made keep the code they were made with.
+      </p>
+      <div className="type-list">
+        {list.map((t, i) => (
+          <div key={t.id || i} className="type-row">
+            <input className="form-input" maxLength={40} value={t.name} placeholder="Type name, e.g. Kada" aria-label="Type name"
+              onChange={e => update(i, 'name', e.target.value)} />
+            <select className="form-select" value={t.hsn} aria-label="HSN code" onChange={e => update(i, 'hsn', e.target.value)}>
+              {Object.entries(HSN_CHOICES).map(([code, label]) => <option key={code} value={code}>{code} — {label}</option>)}
+            </select>
+            <div className="type-actions">
+              <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Move up" disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp size={14} /></button>
+              <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Move down" disabled={i === list.length - 1} onClick={() => move(i, 1)}><ArrowDown size={14} /></button>
+              <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Delete type" style={{ color: 'var(--error)' }} disabled={list.length === 1} onClick={() => remove(i)}><Trash2 size={14} /></button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', gap: 10, marginTop: 12 }}>
+        {/* New types get their id from the name when saved */}
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => save([...list, { id: '', name: '', hsn: '7113' }])}><Plus size={14} /> Add type</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => { if (confirm('Replace your item types with the built-in list?')) save(DEFAULT_ITEM_TYPES); }}><RotateCcw size={14} /> Reset to built-in</button>
       </div>
     </>
   );

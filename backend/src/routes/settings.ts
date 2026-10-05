@@ -6,7 +6,7 @@ import { AuthRequest, authenticate, authorize, signToken, publicUser, allow } fr
 import { fullSettings, getSettings, invalidateSettings, publicSettings } from '../utils/settings';
 import {
   sanitizeAppearance, sanitizeBillingRules, sanitizeInvoiceFormat, sanitizeMessageTemplates, sanitizeModules,
-  sanitizeRolePermissions, sanitizeTagFormat, sanitizeSupportPreferences, sanitizeConsents, billPrefix,
+  sanitizeRolePermissions, sanitizeTagFormat, sanitizeSupportPreferences, sanitizeConsents, sanitizeItemTypes, billPrefix,
 } from '../utils/storeConfig';
 import { broadcast } from '../utils/realtime';
 import { CloudError, checkInNow, claimSoftwareId, kickConnector } from '../support/connector';
@@ -180,6 +180,7 @@ const sanitizeSettings = (body: any, requireCore: boolean, current?: any) => {
   if (body?.tag_format !== undefined) data.tag_format = sanitizeTagFormat(body.tag_format, current?.tag_format, errors);
   if (body?.appearance !== undefined) data.appearance = sanitizeAppearance(body.appearance, current?.appearance);
   if (body?.message_templates !== undefined) data.message_templates = sanitizeMessageTemplates(body.message_templates, errors);
+  if (body?.item_types !== undefined) data.item_types = sanitizeItemTypes(body.item_types, errors);
   if (body?.support_preferences !== undefined) data.support_preferences = sanitizeSupportPreferences(body.support_preferences, current?.support_preferences, errors);
 
   return { data, errors };

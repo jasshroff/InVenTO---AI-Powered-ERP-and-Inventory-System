@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom';
 import { useEffect, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 import toast from 'react-hot-toast';
@@ -13,14 +14,14 @@ import {
   AddressTaxSection, BusinessSection, Field, InvoiceBankSection, JewellerySection,
 } from '../components/StoreForm';
 import {
-  AppearanceSection, BillingRulesSection, FeaturesSection, InvoiceDesignSection, MessagesSection, RolesSection, TagsSection,
+  AppearanceSection, BillingRulesSection, FeaturesSection, InvoiceDesignSection, ItemTypesSection, MessagesSection, RolesSection, TagsSection,
 } from '../components/settings/CustomizeSections';
 import { toFormState, toPayload, validateSection } from '../components/storeFormUtils';
 import type { FormErrors, Section, StoreFormState } from '../components/storeFormUtils';
 import { rateFieldsFor } from '../utils/business';
 import { applyTheme } from '../utils/theme';
 
-type Tab = Section | 'design' | 'billing' | 'roles' | 'features' | 'tags' | 'messages' | 'appearance' | 'rates' | 'account';
+type Tab = Section | 'design' | 'billing' | 'roles' | 'features' | 'tags' | 'types' | 'messages' | 'appearance' | 'rates' | 'account';
 
 /** Tabs that save one customisation block instead of the store profile. */
 const BLOCK_FIELDS: Partial<Record<Tab, string[]>> = {
@@ -29,6 +30,7 @@ const BLOCK_FIELDS: Partial<Record<Tab, string[]>> = {
   roles: ['role_permissions'],
   features: ['modules'],
   tags: ['tag_format'],
+  types: ['item_types'],
   messages: ['message_templates'],
   appearance: ['appearance'],
 };
@@ -52,13 +54,16 @@ export default function Settings() {
       { id: 'roles' as Tab, label: 'Roles & permissions' },
       { id: 'features' as Tab, label: 'Features' },
       { id: 'tags' as Tab, label: 'Tags' },
+      { id: 'types' as Tab, label: 'Item types' },
       { id: 'messages' as Tab, label: 'Messages' },
       { id: 'appearance' as Tab, label: 'Appearance' },
     ] : can('update_rates') ? [{ id: 'rates' as Tab, label: "Today's rates" }] : []),
     { id: 'account', label: 'My account' },
   ];
 
-  const [tab, setTab] = useState<Tab>(tabs[0].id);
+  // /settings?tab=types opens a tab directly (e.g. "Manage types" in the add-item form)
+  const [search] = useSearchParams();
+  const [tab, setTab] = useState<Tab>(() => tabs.find(t => t.id === search.get('tab'))?.id ?? tabs[0].id);
   const [form, setForm] = useState<StoreFormState | null>(null);
   const [errors, setErrors] = useState<FormErrors>({});
   const [saving, setSaving] = useState(false);
@@ -141,7 +146,7 @@ export default function Settings() {
       // Rates are sent only when edited here, so a rate changed meanwhile at another counter isn't reverted
       if (tab !== 'jewellery' || JSON.stringify(form.metal_rates) === loadedRates.current) delete payload.metal_rates;
       // Customisation blocks are saved from their own tabs
-      for (const k of ['invoice_format', 'billing_rules', 'role_permissions', 'modules', 'tag_format', 'message_templates', 'appearance', 'permission_catalog', 'message_template_defaults']) delete payload[k];
+      for (const k of ['invoice_format', 'billing_rules', 'role_permissions', 'modules', 'tag_format', 'message_templates', 'item_types', 'appearance', 'permission_catalog', 'message_template_defaults']) delete payload[k];
       const res = await settingsAPI.update(payload);
       saved(res.data.settings);
     } catch (err) {
@@ -213,6 +218,7 @@ export default function Settings() {
           {tab === 'roles' && <RolesSection form={form} set={set} catalog={settings.permission_catalog || []} />}
           {tab === 'features' && <FeaturesSection form={form} set={set} />}
           {tab === 'tags' && <TagsSection form={form} set={set} />}
+          {tab === 'types' && <ItemTypesSection form={form} set={set} />}
           {tab === 'messages' && <MessagesSection form={form} set={set} defaults={settings.message_template_defaults || []} />}
           {tab === 'appearance' && <AppearanceSection form={form} set={set} />}
 

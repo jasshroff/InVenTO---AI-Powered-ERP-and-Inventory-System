@@ -4,10 +4,10 @@ import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import Topbar from '../components/Layout/Topbar';
 import { ordersAPI, customerAPI, apiError } from '../services/api';
-import { useSettings, useCan } from '../hooks/useSettings';
+import { useSettings, useCan, useItemTypes } from '../hooks/useSettings';
 import { useLiveVersion } from '../hooks/useLive';
 import { PAYMENT_MODES } from '../utils/payments';
-import { PURITY_OPTIONS, SUB_CATEGORIES, formatINR, rateFor, splitGst } from '../utils/business';
+import { PURITY_OPTIONS, formatINR, rateFor, splitGst } from '../utils/business';
 import { Wrench, Sparkles, Plus, Search, IndianRupee, Printer, PackageCheck, Truck, XCircle, Receipt } from 'lucide-react';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -22,6 +22,7 @@ export default function Orders() {
   const navigate = useNavigate();
   const version = useLiveVersion('orders');
   const can = useCan();
+  const itemTypes = useItemTypes();
   const canManage = can('order_manage');
 
   const [type, setType] = useState<'repair' | 'custom'>('repair');
@@ -176,7 +177,7 @@ export default function Orders() {
                         )}
                         {isOpen(o) && o.order_type === 'custom' && !o.inventory_id && canManage && (
                           <button className="btn btn-ghost btn-sm btn-icon" title="Piece ready — add to stock" style={{ color: 'var(--success)' }}
-                            onClick={() => { setTarget(o); setForm({ item_name: o.item_description, category: ['gold', 'silver', 'diamond', 'platinum'].includes(o.metal) ? o.metal : 'gold', sub_category: 'other', purity: o.purity || '22K', gross_weight: String(o.estimated_weight || ''), net_weight: String(o.estimated_weight || ''), making_charge_type: 'per_gram', making_charge: '', stone_value: '', huid: '' }); setModal('stock'); }}><PackageCheck size={14} /></button>
+                            onClick={() => { setTarget(o); setForm({ item_name: o.item_description, category: ['gold', 'silver', 'diamond', 'platinum'].includes(o.metal) ? o.metal : 'gold', sub_category: itemTypes.some(t => t.id === 'other') ? 'other' : itemTypes[itemTypes.length - 1].id, purity: o.purity || '22K', gross_weight: String(o.estimated_weight || ''), net_weight: String(o.estimated_weight || ''), making_charge_type: 'per_gram', making_charge: '', stone_value: '', huid: '' }); setModal('stock'); }}><PackageCheck size={14} /></button>
                         )}
                         {isOpen(o) && o.order_type === 'custom' && o.inventory_id && (
                           <button className="btn btn-ghost btn-sm btn-icon" title="Bill to customer" style={{ color: 'var(--gold-400)' }} onClick={() => navigate(`/billing?customer=${o.customer_id}&item=${o.inventory_id}&order=${o.id}`)}><Receipt size={14} /></button>
@@ -293,7 +294,7 @@ export default function Orders() {
                         <select className="form-select" value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>{settings.categories.map(c => <option key={c} value={c}>{c}</option>)}</select>
                       </div>
                       <div className="form-group"><label className="form-label">Type</label>
-                        <select className="form-select" value={form.sub_category} onChange={e => setForm({ ...form, sub_category: e.target.value })}>{SUB_CATEGORIES.map(s => <option key={s}>{s}</option>)}</select>
+                        <select className="form-select" value={form.sub_category} onChange={e => setForm({ ...form, sub_category: e.target.value })}>{itemTypes.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
                       </div>
                       <div className="form-group"><label className="form-label">Purity</label>
                         <select className="form-select" value={form.purity} onChange={e => setForm({ ...form, purity: e.target.value })}>{(PURITY_OPTIONS[form.category] || []).map(p => <option key={p}>{p}</option>)}</select>

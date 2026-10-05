@@ -2468,3 +2468,15 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 .perm-row input[type="checkbox"] { margin-top: 4px; }
 .perm-row.error { border-color: var(--error); }
 .setup-pin-input { max-width: 200px; letter-spacing: 0.4em; }
+
+/* ───────────── Settings: item types ───────────── */
+.type-list { display: flex; flex-direction: column; gap: 8px; }
+.type-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(180px, 1.4fr) auto; gap: 8px; align-items: center; }
+.type-actions { display: flex; gap: 2px; }
+.link-button { background: none; border: none; padding: 0; color: var(--accent-primary, var(--gold-400, #f4ba26)); font: inherit; font-size: 0.75rem; cursor: pointer; text-decoration: underline; }
+@media (max-width: 640px) { .type-row { grid-template-columns: 1fr; } .type-actions { justify-content: flex-end; } }
+
+/* Support: attachments, help search */
+.support-attach { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.support-attach .support-scope span { font-size: 12px; }
+.support-help { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }

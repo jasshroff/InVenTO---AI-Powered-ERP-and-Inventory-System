@@ -10,7 +10,8 @@ import { getSettings } from '../utils/settings';
 import { round2 } from '../utils/pricing';
 import { guardObjectIdParam, stateCodeFor, toNumber } from '../utils/validation';
 import { broadcast } from '../utils/realtime';
-import { hsnFor, HSN_DESCRIPTIONS, monthRange, placeLabel, toCsv } from '../utils/gst';
+import { HSN_DESCRIPTIONS, monthRange, placeLabel, toCsv } from '../utils/gst';
+import { hsnForType } from '../utils/storeConfig';
 import { modeAccount, nextVoucherNo, postJournal } from '../services/ledger';
 
 const router = Router();
@@ -388,7 +389,9 @@ router.delete('/vouchers/:id', authenticate, authorize('admin'), async (req: Aut
 /** Allocate an invoice's discount across items so HSN taxable values add up. */
 const itemTaxables = (inv: any) => {
   const subtotal = inv.subtotal || 0;
-  return (inv.items || []).map((it: any) => {
+  return (inv.items || []).map((doc: any) => {
+    // Plain fields (spreading a mongoose sub-document would not copy sub_category, net_weight, hsn…)
+    const it = typeof doc?.toObject === 'function' ? doc.toObject() : doc;
     const share = subtotal > 0 ? it.item_total / subtotal : 0;
     const taxable = round2(it.item_total - (inv.discount || 0) * share);
     return { ...it, taxable, share };
@@ -429,7 +432,7 @@ export const buildGstr1 = async (month?: string) => {
       b2csMap.set(key, g);
     }
     for (const it of itemTaxables(inv)) {
-      const hsn = hsnFor(it.sub_category);
+      const hsn = it.hsn || hsnForType(settings, it.sub_category);
       const h = hsnMap.get(hsn) || { hsn, description: HSN_DESCRIPTIONS[hsn], uqc: 'GMS', quantity: 0, pieces: 0, taxable: 0, igst: 0, cgst: 0, sgst: 0, total_value: 0 };
       h.quantity = Math.round((h.quantity + (it.net_weight || 0)) * 1000) / 1000;
       h.pieces += 1;

@@ -48,11 +48,17 @@ services:
       TWILIO_SMS_FROM: ${TWILIO_SMS_FROM:-}
       TWILIO_WHATSAPP_FROM: ${TWILIO_WHATSAPP_FROM:-}
       # Optional InvyoX support connector (outbound only; blank = no cloud link). See docs/INVYOX_SUPPORT.md
+      # Cloud origin only (no /console or /v1 path). HTTPS required unless the next line allows a local http cloud
       INVYOX_CLOUD_URL: ${INVYOX_CLOUD_URL:-}
+      INVYOX_ALLOW_INSECURE_CLOUD_URL: ${INVYOX_ALLOW_INSECURE_CLOUD_URL:-false}
       INVYOX_CLOUD_PUBLIC_KEY: ${INVYOX_CLOUD_PUBLIC_KEY:-}
+      # Read-only view of backups so InvyoX's backup.verify check can confirm they are readable
+      INVENTO_BACKUP_DIR: /backups
       CONNECTOR_SECRET_KEY: ${CONNECTOR_SECRET_KEY:-}
       # Strict: setup needs an InvyoX Software ID and the store needs a valid licence (false = development only)
       INVYOX_LICENCE_REQUIRED: ${INVYOX_LICENCE_REQUIRED:-true}
+    volumes:
+      - ./backups:/backups:ro
     depends_on:
       mongodb:
         condition: service_healthy
@@ -60,7 +66,7 @@ services:
   # InvyoX Cloud Support Bridge + Support Console — InvyoX's own service, normally hosted by InvyoX,
   # not shipped to stores. Local development only:
   #   docker compose --profile support-cloud up -d    → console at http://localhost:7001/console/
-  #   and set INVYOX_CLOUD_URL=http://invyox-cloud:7001 for the backend.
+  #   and set INVYOX_CLOUD_URL=http://invyox-cloud:7001 plus INVYOX_ALLOW_INSECURE_CLOUD_URL=true for the backend.
   invyox-cloud:
     build: ./cloud
     container_name: invyox-cloud
@@ -84,6 +90,13 @@ services:
       INVYOX_REQUIRE_SOFTWARE_ID: ${INVYOX_REQUIRE_SOFTWARE_ID:-true}
       LICENCE_LEASE_DAYS: ${LICENCE_LEASE_DAYS:-30}
       SOFTWARE_ID_PREFIX: ${SOFTWARE_ID_PREFIX:-IX}
+      TRUST_PROXY: ${TRUST_PROXY:-0}   # exposed directly on localhost (no load balancer in front)
+      # Console platform (see docs/INVYOX_CONSOLE.md)
+      CONSOLE_SECRET_KEY: ${CONSOLE_SECRET_KEY:-}
+      CRM_ENABLED: ${CRM_ENABLED:-true}
+      CRM_INTEGRATIONS_ENABLED: ${CRM_INTEGRATIONS_ENABLED:-false}
+      TICKET_CLASSIFIER: ${TICKET_CLASSIFIER:-keywords}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     depends_on:
       mongodb:
         condition: service_healthy

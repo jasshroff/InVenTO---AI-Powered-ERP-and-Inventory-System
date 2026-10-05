@@ -6,6 +6,7 @@ export interface IInvoiceItem {
   item_name: string;
   category: string;
   sub_category: string;
+  hsn?: string;            // HSN at the time of billing (item types can change later)
   huid: string;
   purity: string;
   gross_weight: number;
@@ -102,6 +103,7 @@ const InvoiceItemSchema = new Schema<IInvoiceItem>({
   item_name: String,
   category: String,
   sub_category: String,
+  hsn: String,
   huid: String,
   purity: String,
   gross_weight: Number,

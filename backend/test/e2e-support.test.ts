@@ -59,7 +59,7 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     mongo = await startMongo();
     await mongoose.connect(mongo.uri('invento_store_e2e'));
     cloudConn = await cloudMongoose.createConnection(mongo.uri('invyox_cloud_e2e')).asPromise();
-    const built = await createCloudApp({ conn: cloudConn, jwtSecret: 'e2e', heartbeatIntervalS: 60, activePollS: 2, requireSoftwareId: false });
+    const built = await createCloudApp({ conn: cloudConn, jwtSecret: 'e2e', heartbeatIntervalS: 60, activePollS: 2, requireSoftwareId: false, workers: false });
     cloud = built.ctx;
     cloudServer = built.app.listen(0);
     cloudBase = `http://127.0.0.1:${(cloudServer.address() as any).port}`;
@@ -69,8 +69,8 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
       { email: 'asha@invyox.test', name: 'Asha', role: 'agent', password_hash: hash },
       { email: 'root@invyox.test', name: 'Root', role: 'admin', password_hash: hash },
     ]);
-    agentToken = (await json(`${cloudBase}/v1/console/login`, 'POST', { email: 'asha@invyox.test', password: 'correct horse battery' })).body.token;
-    adminToken = (await json(`${cloudBase}/v1/console/login`, 'POST', { email: 'root@invyox.test', password: 'correct horse battery' })).body.token;
+    agentToken = (await json(`${cloudBase}/v1/console/login`, 'POST', { email: 'asha@invyox.test', password: 'correct horse battery', client: 'api' })).body.token;
+    adminToken = (await json(`${cloudBase}/v1/console/login`, 'POST', { email: 'root@invyox.test', password: 'correct horse battery', client: 'api' })).body.token;
 
     await Settings.create({ key: 'store', setup_completed: true, business_name: 'Shree Gopal Jewellers', city: 'Burhanpur', state: 'Madhya Pradesh' });
     const admin = await User.create({ employee_id: 'EMP-001', full_name: 'Gopal Soni', email: 'owner@store.test', password_hash: 'x', role: 'admin' });
@@ -143,7 +143,7 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     const mine = await owner('GET', '/tickets');
     assert.equal(mine.body.offline, false);
     const t = mine.body.tickets.find((x: any) => x.ticket_id === ticketId);
-    assert.equal(t.status, 'in_progress');
+    assert.equal(t.status, 'waiting_on_owner', 'an agent reply waits on the owner by default');
     assert.equal(t.messages.at(-1).author.name, 'Asha');
   });
 
@@ -451,6 +451,57 @@ describe('InvyoX support — first milestone end to end', { skip }, () => {
     } finally {
       cloud.requireSoftwareId = false;
     }
+  });
+
+  test('15. inbox, repair and devices end to end: internal data never reaches the owner', async () => {
+    // A counter browser reports itself; the next check-in shows it to support as its own device
+    const dev = await owner('POST', '/device', { device_id: 'cl_counter2_e2e', kind: 'counter', label: 'Counter 2', browser: 'Chrome 129', capabilities: { printing: true }, permissions: { camera: 'denied' } });
+    assert.equal(dev.status, 200, JSON.stringify(dev.body));
+    await heartbeat();
+    const st = await getState();
+    const page = (await console_('GET', `/stores/${st.store_id}`)).body;
+    const counter = page.devices.find((d: any) => d.device_id === 'cl_counter2_e2e');
+    assert.equal(counter?.kind, 'counter');
+    assert.equal(counter?.label, 'Counter 2');
+    assert.equal(counter?.permissions?.camera, 'denied');
+
+    // Owner opens a ticket; support assigns it, writes an internal note and replies
+    const sent = await owner('POST', '/tickets/messages', { body: 'Bill totals look wrong after payment, please check', device_id: 'cl_counter2_e2e' });
+    const ticketId = sent.body.ticket.ticket_id;
+    const detail0 = (await console_('GET', `/tickets/${ticketId}`)).body.ticket;
+    assert.ok(detail0.first_response_due_at && detail0.resolution_due_at, 'SLA clocks start when the ticket is created');
+    assert.equal(detail0.device_id, 'cl_counter2_e2e', 'support can see which counter it came from');
+    assert.equal((await console_('PATCH', `/tickets/${ticketId}/assign`, { assignee_id: 'me', note: 'Taking this — will run reconciliation' })).status, 200);
+    assert.equal((await console_('POST', `/tickets/${ticketId}/internal-notes`, { body: 'INTERNAL: suspect rounding in partial payments' })).status, 201);
+    await console_('PATCH', `/tickets/${ticketId}`, { tags: ['billing-totals'], internal_priority: 'p2' });
+    await console_('POST', `/tickets/${ticketId}/reply`, { body: 'Checking your bills now.' });
+    const mine = (await owner('GET', '/tickets')).body.tickets.find((t: any) => t.ticket_id === ticketId);
+    const ownerText = JSON.stringify(mine);
+    for (const secret of ['INTERNAL', 'Taking this', 'billing-totals', 'p2', 'assignee', 'first_response_due_at', 'sla_state']) assert.ok(!ownerText.includes(secret), `owner view must not include ${secret}`);
+    assert.equal(mine.status, 'waiting_on_owner');
+
+    // Owner shares a photo with consent; support sees it on the ticket
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fe0dd8a4ac0000000049454e44ae426082', 'hex').toString('base64');
+    assert.equal((await owner('POST', `/tickets/${ticketId}/attachments`, { filename: 'bill.png', content_type: 'image/png', data_base64: png })).status, 400, 'consent required');
+    const att = await owner('POST', `/tickets/${ticketId}/attachments`, { filename: 'bill.png', content_type: 'image/png', data_base64: png, consent: true });
+    assert.equal(att.status, 201, JSON.stringify(att.body));
+    assert.equal((await console_('GET', `/tickets/${ticketId}`)).body.attachments[0].filename, 'bill.png');
+
+    // Read-only repair report inside an owner-approved session with the repair scope
+    const started = await owner('POST', '/sessions', { scopes: ['repair'], duration_minutes: 15, reason: 'Check bill totals' });
+    assert.equal(started.status, 201, JSON.stringify(started.body));
+    await console_('POST', '/sessions/redeem', { code: started.body.code });
+    await heartbeat();
+    const issued = await console_('POST', '/commands', { session_id: started.body.session.session_id, type: 'reconciliation.check', payload: {}, reason: 'Bill totals look wrong', ticket_id: ticketId });
+    assert.equal(issued.status, 201, JSON.stringify(issued.body));
+    await heartbeat();
+    const cmd = (await console_('GET', `/commands/${issued.body.command.command_id}`)).body.command;
+    assert.equal(cmd.status, 'succeeded', JSON.stringify(cmd));
+    const reports = (await console_('GET', `/diagnostics?ticket_id=${ticketId}&kind=reconciliation.check`)).body.diagnostics;
+    assert.equal(reports.length, 1, 'the report is linked to the ticket');
+    const shared = (await owner('GET', '/audit')).body.events.find((e: any) => e.action === 'reconciliation.check');
+    assert.ok(shared?.new_value?.checks, 'the owner can read exactly what was checked');
+    await owner('POST', `/sessions/${started.body.session.session_id}/revoke`);
   });
 
   test('the protocol file is identical on both sides', () => {

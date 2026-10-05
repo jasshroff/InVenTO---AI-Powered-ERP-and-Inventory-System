@@ -31,30 +31,79 @@ export const isScope = (s: unknown): s is SupportScope => typeof s === 'string' 
 /**
  * Remote commands InvyoX can send. `scope` is what the owner must have approved; `sensitive`
  * commands additionally wait for the owner to approve that specific command in the app.
- * A store only runs commands it has a handler for; anything else fails with `unsupported_command`.
+ * `report` commands are read-only: the store sends back a redacted report and changes nothing
+ * (cache.clear only drops an in-memory cache). A store only runs commands it has a handler for;
+ * anything else fails with `unsupported_command`.
  */
 export const COMMAND_CATALOG = {
   'support_preferences.update': {
     label: 'Update support contact preference',
     scope: 'config.update' as SupportScope,
     sensitive: false,
+    report: false,
   },
   // Read-only: the store builds a redacted report (no customer or business records) and sends it back
   'diagnostics.request': {
     label: 'Collect a diagnostic report',
     scope: 'diagnostics' as SupportScope,
     sensitive: false,
+    report: true,
   },
   // Add-ons: signed InvyoX code for one store, run in a sandbox. Installing always needs the owner's approval.
   'plugin.install': {
     label: 'Install an add-on feature',
     scope: 'plugins' as SupportScope,
     sensitive: true,
+    report: false,
   },
   'plugin.uninstall': {
     label: 'Remove an add-on feature',
     scope: 'plugins' as SupportScope,
     sensitive: false,
+    report: false,
+  },
+  // Read-only repair tools: counts and checks only — never customer names, amounts or document text
+  'reconciliation.check': {
+    label: 'Check that bills, payments and accounts add up',
+    scope: 'repair' as SupportScope,
+    sensitive: false,
+    report: true,
+  },
+  'printer.test': {
+    label: 'Check the print setup (nothing is printed)',
+    scope: 'diagnostics' as SupportScope,
+    sensitive: false,
+    report: true,
+  },
+  'settings.diff': {
+    label: 'Compare settings with the defaults',
+    scope: 'config.view' as SupportScope,
+    sensitive: false,
+    report: true,
+  },
+  'backup.verify': {
+    label: 'Check that recent backups are readable',
+    scope: 'backup_restore' as SupportScope,
+    sensitive: false,
+    report: true,
+  },
+  'migration.status': {
+    label: 'Check the database structure is up to date',
+    scope: 'diagnostics' as SupportScope,
+    sensitive: false,
+    report: true,
+  },
+  'licence.refresh': {
+    label: 'Re-check the licence with InvyoX',
+    scope: 'diagnostics' as SupportScope,
+    sensitive: false,
+    report: true,
+  },
+  'cache.clear': {
+    label: 'Reload settings (clear the settings cache)',
+    scope: 'repair' as SupportScope,
+    sensitive: false,
+    report: true,
   },
 } as const;
 
@@ -105,6 +154,8 @@ export const normalizeSoftwareId = (id: unknown) => String(id ?? '').toUpperCase
  * `kind` keeps licences, plugin packages and commands from ever being mistaken for each other.
  */
 export const LICENCE_KIND = 'invento-licence';
+/** Signed full-app release offers (sent in heartbeat replies; installing is the store's decision). */
+export const RELEASE_KIND = 'invento-release';
 export interface LicencePayload {
   kind: typeof LICENCE_KIND;
   v: number;

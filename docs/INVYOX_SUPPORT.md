@@ -26,7 +26,10 @@ store registration → heartbeat → support chat creates ticket → console lis
 | Retention | ✅ | TTL on tickets (after resolve), audit, commands, sessions, reports, failed outbox items |
 | Licence & suspension | ✅ | Signed 30-day lease renewed on every check-in; disabled or lapsed stores lock (sign-in + Support stay open) |
 | 10 Plugins / add-ons | ✅ (reports + figures) | Signed per-store add-ons, owner-approved, QuickJS sandbox, read-only datasets, rollback |
-| 7, 9 | ⬜ | Vertical packages, product intelligence (signed full-app updates also not built) |
+| 8 Repair tools | ✅ (read-only) | `reconciliation.check`, `printer.test`, `settings.diff`, `backup.verify`, `migration.status`, `licence.refresh`, `cache.clear`; write repairs deferred |
+| 9 Product intelligence | ✅ | Insights, clusters, dashboard, engineering issues — see [`INVYOX_CONSOLE.md`](INVYOX_CONSOLE.md) |
+| Console platform | ✅ | Support inbox (SLA, assignment, internal notes, attachments), CRM, releases, KB/copilot, ops, cookie+CSRF+MFA sessions, RBAC — see [`INVYOX_CONSOLE.md`](INVYOX_CONSOLE.md) |
+| 7 | ⬜ | Vertical packages (the store-side full-app updater is also not built) |
 
 ## Architecture
 
@@ -185,11 +188,20 @@ licence, the enforcement latch, the clock high-water mark and the evaluated `sus
 | `POST /sessions/:id/revoke` | `{revoked_by}` → `{session}` |
 | `POST /commands/:id/result` | `{status: succeeded\|failed\|rejected\|awaiting_approval, result?, failure?}` (final states are never overwritten). For `diagnostics.request`, `result.bundle` is required and is stored as a `DiagnosticBundle` |
 | `POST /tickets/messages` | `{client_message_id, ticket_id?, body, author, context}` → `{ticket}` |
-| `GET /tickets` | → `{tickets}` (owner view) |
+| `GET /tickets` | → `{tickets}` (owner view, incl. `attachments` the owner may see) |
+| `POST /tickets/:id/attachments` | `{filename, content_type, data_base64, consent:{given:true, by}}` → `{attachment}` (owner consent required) |
+| `GET /help?q=` | → `{articles}` published owner help articles |
 
 Error bodies are `{code, error}`.
 
-### Support Console → InvyoX Cloud (`/v1/console`, bearer = console JWT)
+### Support Console → InvyoX Cloud (`/v1/console`)
+
+Authentication is a revocable console session: an HttpOnly cookie for the browser (mutations need `X-CSRF-Token`), or
+`Authorization: Bearer` for API clients (`POST /login {client:"api"}`) and integration service tokens. Every operation and
+the permission it needs is listed at `GET /v1/console/openapi.json`; the inbox, CRM, product, release and ops APIs are
+described in [`INVYOX_CONSOLE.md`](INVYOX_CONSOLE.md). The original routes below keep their shapes (ticket lists also
+return `next_cursor`; an agent reply now defaults the status to `waiting_on_owner`).
+
 
 `POST /login` · `GET /me` · `GET /meta` · `GET /stores` · `GET /stores/:id` ·
 `POST /stores/:id/{disable,enable,rotate-credentials}` (admin) · `GET /tickets?category&severity&status&business_type&module&platform&plan&store_id` ·
@@ -264,13 +276,15 @@ before every store has updated.
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `INVYOX_CLOUD_URL` | store backend | Cloud base URL. Blank = connector off |
+| `INVYOX_CLOUD_URL` | store backend | Cloud **origin** only (e.g. `https://cloud.invyox.in`, no `/console` or `/v1` path, no credentials/query/fragment). HTTPS outside development. Blank = connector off; an invalid value keeps the connector off and Support shows what to fix |
+| `INVYOX_ALLOW_INSECURE_CLOUD_URL` | store backend | `true` allows an `http://` cloud (local docker `invyox-cloud` only) |
+| `INVENTO_BACKUP_DIR` | store backend | Folder with backups for `backup.verify` (compose mounts `./backups` read-only) |
 | `INVYOX_LICENCE_REQUIRED` | store backend | Default `true` (strict): setup needs a claimed Software ID and InVenTO needs a valid licence. `false` = local development without InvyoX only |
 | `INVYOX_CLOUD_PUBLIC_KEY` | store backend | Pinned command-signing key (PEM, `\n` escapes allowed). Strongly recommended for production |
 | `CONNECTOR_SECRET_KEY` | store backend | Seals connector secrets at rest (default: derived from `JWT_SECRET`). Changing it orphans the sealed token → reset the `support_connector` doc |
 | `CLOUD_MONGO_URI`, `PORT` | cloud | Cloud database and port (default 7001) |
 | `INVYOX_SIGNING_PRIVATE_KEY` | cloud | Ed25519 PKCS#8 PEM. **Required in production**; dev generates one and stores it in the cloud DB |
-| `CONSOLE_JWT_SECRET` | cloud | **Required in production**; dev uses a per-process random secret |
+| `CONSOLE_JWT_SECRET` | cloud | **Required in production**; dev uses a per-process random secret. Console sessions, MFA, CRM and other console settings: see [`INVYOX_CONSOLE.md`](INVYOX_CONSOLE.md#configuration-cloud) |
 | `HEARTBEAT_INTERVAL_S`, `ACTIVE_POLL_S` | cloud | Defaults 60 and 5 |
 | `INVYOX_REQUIRE_SOFTWARE_ID` | cloud | Default `true`: new installations must claim an issued Software ID. `false` = development only |
 | `REGISTER_RATE_LIMIT` | cloud | `/register` calls per IP per 15 min (default 30) |
@@ -309,11 +323,11 @@ openssl genpkey -algorithm ed25519 -out invyox-signing.pem && openssl pkey -in i
 docker compose --profile support-cloud up -d --build
 ```
 
-Then set `INVYOX_CLOUD_URL=http://invyox-cloud:7001` in `.env` and `docker compose up -d backend`.
+Then set `INVYOX_CLOUD_URL=http://invyox-cloud:7001` and `INVYOX_ALLOW_INSECURE_CLOUD_URL=true` in `.env` and `docker compose up -d backend`.
 Create a console account (the password is read from the environment so it stays out of shell history):
 
 ```bash
-cd cloud && CONSOLE_AGENT_PASSWORD='<12+ chars>' npm run create-agent -- you@invyox.in "Your Name" admin
+cd cloud && CONSOLE_AGENT_PASSWORD='<12+ chars>' npm run create-agent -- you@invyox.in "Your Name" owner_admin
 ```
 
 Console: http://localhost:7001/console/ · Owner side: InVenTO → **Support** in the sidebar.
@@ -327,6 +341,22 @@ cd cloud && npm test
 ```bash
 cd backend && npm test
 ```
+
+```bash
+cd frontend && npm test
+```
+
+Added with the console platform: `cloud/test/console.test.ts` (41: cookie/CSRF/MFA/revocation/idle expiry/login limits,
+service tokens, dual control, RBAC + deny-by-default + OpenAPI, audit export, CSP; inbox SLA, plan policies, internal-note
+isolation, views/filters/cursors, reopen, validation, attachments, phone tickets + macros; CRM activation/timeline, object
+access, idempotency/concurrency, lead→deal→won without licence change, onboarding evidence/escalation, follow-up tasks,
+masking + outreach preferences, backfill, reports/exports, outbox retry/dead-letter/replay, OAuth/webhooks/disconnect,
+SSRF guard; insights/clusters, engineering checklist, KB copilot citations; staged rollout, signed offers, failed updates,
+known issues; ops metrics/alerts; CRM off without breaking support), `cloud/test/classify.test.ts` (3: Claude classifier
+with keyword fallback, no network), `cloud/test/router.test.ts` (3: console deep links, malformed ids, search),
+`backend/test/repair.test.ts` (13: cloud-URL validation, every repair report incl. no customer data leaks, device
+allow-list), e2e step 15 (devices, inbox isolation, owner attachment consent, repair report end to end), and
+`frontend/test/supportTabs.test.ts` (4: Support `?tab=` whitelist and URL sync).
 
 Tests use Node's built-in runner and start a throwaway `mongod` (temporary directory, random
 localhost port — `test-support/mongod.ts`); they skip if `mongod` isn't installed. Coverage:
@@ -367,8 +397,8 @@ record keeping before using suspension with real customers.
    print extras, custom fields, export formats (Tally). Anything that *changes* data must stay
    sensitive, audited and reversible.
 
-1. **Repair tools (rest of Loop 8).** e.g. a `reconciliation.check` report command (scope `repair`)
-   first; anything that *changes* data must be `sensitive` and reversible.
+1. **Repair write commands.** Read-only repair reports are built; `reconciliation.repair`, `template.apply`,
+   `module.toggle`, `feature_flag.set`, `role_permission.update` must be `sensitive` and reversible when added.
 2. **Shared rate limits.** The register / redeem limits are in-memory per cloud process; move them
    to Redis or MongoDB before running more than one cloud instance.
 3. **Recent-error capture** wraps `console.error`; a structured logger would let diagnostics include
@@ -376,8 +406,8 @@ record keeping before using suspension with real customers.
 4. **Real AI classifier.** Swap `keywordClassifier` for an LLM-backed `TicketClassifier`; keep the
    keyword one as the fallback.
 5. **Push channel.** Replace fast polling with an outbound WebSocket from the connector.
-6. **Console hardening.** MFA for console accounts, per-agent audit export, sessionStorage token →
-   httpOnly cookie, CSP header on `/console`.
+6. ~~**Console hardening.**~~ Done: MFA, per-agent audit export, HttpOnly cookie sessions with CSRF, CSP on
+   `/console`, revocable sessions, granular roles, dual control (see `INVYOX_CONSOLE.md`).
 7. **Personalization & vertical packages (Loops 6–7).** Move more `storeConfig` blocks behind
    handlers (feature flags / module toggles first, all `sensitive`), then introduce
    `VerticalPackage` so jewellery defaults come from a package instead of shared code.

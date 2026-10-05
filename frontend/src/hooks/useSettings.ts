@@ -6,6 +6,14 @@ import { settingsAPI } from '../services/api';
 import { fullLoaded, publicLoaded, publicFailed, publicLoading } from '../store/slices/settingsSlice';
 import { setStates } from '../utils/business';
 import { PAYMENT_MODES } from '../utils/payments';
+import { DEFAULT_ITEM_TYPES } from '../utils/business';
+import type { ItemType } from '../utils/business';
+
+/** The store's item types (Settings → Item types), or the built-in list until settings load. */
+export const useItemTypes = (): ItemType[] => {
+  const types = useSelector((state: RootState) => (state.settings.full as { item_types?: ItemType[] } | null)?.item_types);
+  return types && types.length ? types : DEFAULT_ITEM_TYPES;
+};
 
 /** Full store profile (null until loaded after sign-in). */
 export const useSettings = () => useSelector((state: RootState) => state.settings.full);

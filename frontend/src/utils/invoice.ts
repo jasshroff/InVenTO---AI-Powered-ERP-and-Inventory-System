@@ -1,8 +1,11 @@
 /** Shared by the invoice print, the invoice designer preview and tag printing. */
 
 // HSN: 7113 jewellery, 7114 goldsmiths' wares (idols/articles), 7118 coins — all 3% GST
-export const hsnFor = (sub?: string) => {
+export const hsnFor = (sub?: string, types?: { id: string; name: string; hsn: string }[], frozen?: string) => {
+  if (frozen) return frozen;   // HSN saved on the bill when it was made — never changes afterwards
   const s = (sub || '').toLowerCase();
+  const t = types?.find(x => x.id === s || x.name.toLowerCase() === s);
+  if (t?.hsn) return t.hsn;
   return s.includes('coin') ? '7118' : s.includes('idol') || s.includes('article') ? '7114' : '7113';
 };
 export const MODE_LABEL: Record<string, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', bank_transfer: 'Bank transfer', cheque: 'Cheque', scheme: 'Gold scheme', advance: 'Order advance' };

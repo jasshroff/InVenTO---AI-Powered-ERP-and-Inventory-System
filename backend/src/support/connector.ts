@@ -6,10 +6,11 @@ import { modulesOf } from '../utils/storeConfig';
 import { broadcastSystem } from '../utils/realtime';
 import { SCOPE_IDS, SOFTWARE_ID_RE, isScope, normalizeSoftwareId } from './protocol';
 import { hashCode, keyFingerprint, newDeviceKeys, newSupportCode, seal, signWithDeviceKey, unseal } from './crypto';
-import { AuditEvent, ConnectorState, FAILED_OUTBOX_RETENTION_DAYS, IConnectorState, Outbox, SupportSession, TicketCache } from './models';
+import { AuditEvent, ClientDevice, ConnectorState, FAILED_OUTBOX_RETENTION_DAYS, IConnectorState, Outbox, SupportSession, TicketCache } from './models';
 import { enqueue, pendingCount } from './outbox';
 import { receiveCommand, refusedScopes } from './commands';
 import '../plugins/handlers';   // add-on install/uninstall commands
+import './repair';              // read-only repair reports (reconciliation, printer, settings, backups, …)
 import { licenceStatus, licenceValidFor, refreshLicence } from './licence';
 
 /**
@@ -39,15 +40,51 @@ let opts: ConnectorOptions = {
   timeoutMs: 8000,
 };
 
-const fromEnv = (): ConnectorOptions => ({
-  cloudUrl: (process.env.INVYOX_CLOUD_URL || '').replace(/\/+$/, ''),
-  pinnedPublicKey: (process.env.INVYOX_CLOUD_PUBLIC_KEY || '').replace(/\\n/g, '\n').trim(),
-  appVersion: APP_VERSION,
-  timeoutMs: 8000,
-});
+/**
+ * INVYOX_CLOUD_URL must be the cloud *origin* — the connector appends /v1/connector/... itself.
+ * HTTPS is required unless development explicitly allows http (NODE_ENV development/test, or
+ * INVYOX_ALLOW_INSECURE_CLOUD_URL=true for a local docker cloud). Returns the normalised origin or an
+ * actionable error; credentials, paths, query strings and fragments are rejected.
+ */
+export const validateCloudUrl = (raw: string, env: NodeJS.ProcessEnv = process.env): { url: string; error: string } => {
+  const value = String(raw || '').trim();
+  if (!value) return { url: '', error: '' };
+  let u: URL;
+  try { u = new URL(value); } catch { return { url: '', error: `INVYOX_CLOUD_URL "${value.slice(0, 80)}" is not a URL. Use the InvyoX Cloud address, e.g. https://cloud.invyox.in` }; }
+  const allowHttp = ['development', 'test'].includes(String(env.NODE_ENV)) || env.INVYOX_ALLOW_INSECURE_CLOUD_URL === 'true';
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && allowHttp)) {
+    return { url: '', error: u.protocol === 'http:' ? 'INVYOX_CLOUD_URL must use https:// (http is only allowed in development, or with INVYOX_ALLOW_INSECURE_CLOUD_URL=true for a local InvyoX Cloud).' : `INVYOX_CLOUD_URL must start with https:// (got ${u.protocol}).` };
+  }
+  if (u.username || u.password) return { url: '', error: 'INVYOX_CLOUD_URL must not contain a username or password.' };
+  if (u.search || u.hash || value.includes('?') || value.includes('#')) return { url: '', error: 'INVYOX_CLOUD_URL must not contain a query string (?) or fragment (#).' };
+  const p = u.pathname.replace(/\/+$/, '');
+  if (p) {
+    const hint = /\/(console|v1)(\/|$)/.test(p) ? ` Remove "${p}" — use just ${u.origin} (the connector adds /v1/connector itself; /console is the staff website).` : ` Use just ${u.origin}.`;
+    return { url: '', error: `INVYOX_CLOUD_URL must be the cloud address without a path.${hint}` };
+  }
+  return { url: u.origin, error: '' };
+};
 
-export const configureConnector = (o: Partial<ConnectorOptions> = {}) => { opts = { ...fromEnv(), ...o }; };
+let configError = '';
+
+const fromEnv = (): ConnectorOptions => {
+  const { url, error } = validateCloudUrl(process.env.INVYOX_CLOUD_URL || '');
+  configError = error;
+  if (error) console.error(`❌ InvyoX connector configuration: ${error}`);
+  return {
+    cloudUrl: url,
+    pinnedPublicKey: (process.env.INVYOX_CLOUD_PUBLIC_KEY || '').replace(/\\n/g, '\n').trim(),
+    appVersion: APP_VERSION,
+    timeoutMs: 8000,
+  };
+};
+
+export const configureConnector = (o: Partial<ConnectorOptions> = {}) => {
+  opts = { ...fromEnv(), ...o };
+  if (o.cloudUrl !== undefined) configError = '';
+};
 export const connectorEnabled = () => Boolean(opts.cloudUrl);
+export const connectorConfigError = () => configError;
 
 export class CloudError extends Error {
   constructor(public status: number, public code: string, message: string, public data: Record<string, any> = {}) { super(message); }
@@ -236,6 +273,13 @@ export const flushOutbox = async () => {
 
 // ───────────── heartbeat ─────────────
 
+/** Counters/phones/tablets seen in the last 30 days (device facts only). */
+const clientDevices = async () => (await ClientDevice.find({ last_seen_at: { $gte: new Date(Date.now() - 30 * 86_400_000) } }).sort({ last_seen_at: -1 }).limit(30).lean())
+  .map((c: any) => ({
+    device_id: c.device_id, kind: c.kind, label: c.label, platform: c.platform, browser: c.browser, app_version: c.app_version,
+    last_user: c.last_user, capabilities: c.capabilities, permissions: c.permissions, printers: c.printers, scanners: c.scanners, last_seen_at: c.last_seen_at,
+  }));
+
 const health = async (st: IConnectorState) => ({
   backend: 'ok',
   database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
@@ -283,6 +327,7 @@ export const heartbeat = async (): Promise<HeartbeatResult> => {
       platform: platform(),
       health: await health(st),
       profile: { business_name: settings.business_name, business_type: settings.business_type, city: settings.city, state: settings.state },
+      clients: await clientDevices(),
     });
     st = (await ConnectorState.findOne({ key: 'connector' }))!;   // may have re-registered
     await setState({
@@ -344,7 +389,7 @@ const tick = async () => {
 export const startConnector = () => {
   configureConnector();
   if (!opts.cloudUrl) {
-    console.log('InvyoX support connector is off (INVYOX_CLOUD_URL not set). The store works fully offline.');
+    if (!configError) console.log('InvyoX support connector is off (INVYOX_CLOUD_URL not set). The store works fully offline.');
     return;
   }
   stopped = false;
@@ -381,7 +426,9 @@ export const connectorStatus = async () => {
   return {
     enabled: connectorEnabled(),
     cloud_url: opts.cloudUrl,
-    status: connectorEnabled() ? st.status : 'not_configured',
+    // A misconfigured INVYOX_CLOUD_URL keeps the connector off and says exactly what to fix
+    config_error: configError,
+    status: connectorEnabled() ? st.status : configError ? 'config_error' : 'not_configured',
     online,
     store_id: st.store_id,
     install_id: st.install_id,
@@ -516,7 +563,7 @@ export const listTickets = async () => {
 };
 
 /** Owner support message. Queued first, then sent right away if the cloud is reachable. */
-export const sendSupportMessage = async (user: Owner, input: { body?: unknown; ticket_id?: unknown; page?: unknown }) => {
+export const sendSupportMessage = async (user: Owner, input: { body?: unknown; ticket_id?: unknown; page?: unknown; device_id?: unknown }) => {
   const body = String(input.body ?? '').trim().slice(0, 4000);
   if (!body) throw new CloudError(400, 'empty', 'Type a message first.');
   const settings = await getSettings();
@@ -533,6 +580,7 @@ export const sendSupportMessage = async (user: Owner, input: { body?: unknown; t
       platform: platform(),
       business_type: settings.business_type,
       page: String(input.page ?? '').slice(0, 80),
+      device_id: /^[\w-]{6,80}$/.test(String(input.device_id ?? '')) ? String(input.device_id) : '',
       modules_enabled: Object.keys(modules).filter(k => modules[k]),
     },
   });
@@ -540,4 +588,59 @@ export const sendSupportMessage = async (user: Owner, input: { body?: unknown; t
   const stillQueued = await Outbox.exists({ 'payload.client_message_id': client_message_id });
   const ticket = stillQueued ? null : (await TicketCache.findOne({ 'data.messages.message_id': client_message_id }).lean() as any)?.data;
   return { queued: Boolean(stillQueued), ticket: ticket || null };
+};
+
+const ATTACH_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'application/pdf', 'text/plain'];
+
+/**
+ * The owner attaches a photo, screenshot or PDF to their ticket. Sent directly (not queued: files are
+ * large and the owner should know at once if it did not go through). Needs the owner's consent.
+ */
+export const sendAttachment = async (user: Owner, ticket_id: unknown, input: { filename?: unknown; content_type?: unknown; data_base64?: unknown; consent?: unknown }) => {
+  if (input.consent !== true) throw new CloudError(400, 'consent_required', 'Tick the box to agree to share this file with InvyoX support.');
+  const content_type = String(input.content_type || '');
+  if (!ATTACH_TYPES.includes(content_type)) throw new CloudError(400, 'invalid_type', 'Attach a photo (PNG, JPEG, WebP), a PDF or a text file.');
+  const data = String(input.data_base64 || '');
+  if (!data || data.length > 3_400_000) throw new CloudError(413, 'too_large', 'Files can be at most 2.5 MB. Take a smaller photo or crop it.');
+  const id = String(ticket_id || '').slice(0, 80);
+  const out = await authed('POST', `/v1/connector/tickets/${encodeURIComponent(id)}/attachments`, {
+    filename: String(input.filename || 'photo').slice(0, 120), content_type, data_base64: data,
+    consent: { given: true, by: { id: user.id, name: user.full_name }, text: 'I agree to share this file with InvyoX support for this ticket.' },
+  });
+  await AuditEvent.create({ actor: { kind: 'owner', id: user.id, name: user.full_name }, action: 'ticket.attachment_shared', target: `ticket:${id}`, new_value: { filename: out.attachment?.filename, content_type, size_bytes: out.attachment?.size_bytes }, approval_source: 'owner' });
+  return out;
+};
+
+/** Owner-facing help articles from InvyoX (empty when offline). */
+export const searchHelp = async (q: unknown) => {
+  try {
+    return { offline: false, ...(await authed('GET', `/v1/connector/help?q=${encodeURIComponent(String(q || '').slice(0, 80))}`)) };
+  } catch {
+    return { offline: true, articles: [] };
+  }
+};
+
+const PERMISSION_STATES = ['granted', 'denied', 'prompt', 'unsupported'];
+const clean = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max);
+
+/** A counter/phone/tablet browser reports itself after sign-in (device facts only). */
+export const registerClientDevice = async (user: { full_name: string; role: string }, input: any) => {
+  const device_id = clean(input?.device_id, 80);
+  if (!/^[\w-]{6,80}$/.test(device_id)) throw new CloudError(400, 'invalid_device', 'device_id is required.');
+  const caps = input?.capabilities && typeof input.capabilities === 'object' ? input.capabilities : {};
+  const perms = input?.permissions && typeof input.permissions === 'object' ? input.permissions : {};
+  const list = (v: unknown, n: number) => (Array.isArray(v) ? v.slice(0, n) : []).filter(x => x && typeof x === 'object');
+  await ClientDevice.updateOne({ device_id }, {
+    $set: {
+      kind: ['counter', 'phone', 'tablet'].includes(input?.kind) ? input.kind : 'counter',
+      label: clean(input?.label, 60), platform: clean(input?.platform, 40), browser: clean(input?.browser, 60), app_version: clean(input?.app_version, 40),
+      last_user: { name: clean(user.full_name, 80), role: clean(user.role, 30) },
+      capabilities: Object.fromEntries(['camera', 'microphone', 'bluetooth', 'usb', 'serial', 'printing', 'touch'].map(k => [k, Boolean(caps[k])])),
+      permissions: Object.fromEntries(['camera', 'microphone'].map(k => [k, PERMISSION_STATES.includes(perms[k]) ? perms[k] : 'unsupported'])),
+      printers: list(input?.printers, 5).map((p: any) => ({ name: clean(p.name, 60), kind: clean(p.kind, 30), connection: clean(p.connection, 20) })),
+      scanners: list(input?.scanners, 5).map((p: any) => ({ name: clean(p.name, 60), connection: clean(p.connection, 20) })),
+      last_seen_at: new Date(),
+    },
+  }, { upsert: true });
+  return { device_id };
 };
