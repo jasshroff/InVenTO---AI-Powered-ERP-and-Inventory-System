@@ -38,3 +38,6 @@ backups/
 env/
 .venv/
 venv/
+
+# Installer packages built by installer/package.sh (may contain images)
+installer/dist/

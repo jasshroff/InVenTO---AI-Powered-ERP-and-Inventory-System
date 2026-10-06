@@ -1,0 +1,4 @@
+# Installer launchers: cmd.exe needs CRLF; shell scripts must stay LF
+installer/windows/*.cmd text eol=crlf
+installer/**/*.sh text eol=lf
+installer/mac/*.command text eol=lf

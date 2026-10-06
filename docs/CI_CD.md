@@ -30,10 +30,13 @@ service container (each run uses its own databases and drops them afterwards).
 
 ### Deploying a published build
 
-On the target machine (after `docker login ghcr.io`), point the compose services at the published
-images instead of `build:` — e.g. `image: ghcr.io/jasshroff/invento-backend:<commit-sha>` — then
-`docker compose pull && docker compose up -d`. Use the commit SHA tag for repeatable deploys and
-roll back by deploying the previous SHA.
+Stores: after publishing, CD calls the **Release** workflow (`release.yml`), which builds the
+installer packages for that exact commit and attaches them to a GitHub Release `v<date>-<sha7>`.
+Run *Release* by hand to add offline packages or re-release an older build. Install from a release
+on the store PC; see [installer/README.md](../installer/README.md). `installer/docker-compose.yml` uses
+`image: ghcr.io/<owner>/invento-<service>:${INVENTO_VERSION}` instead of `build:`, so an update is
+a new package (it backs up first) and a rollback is the previous package. Store images are built for
+`linux/amd64` and `linux/arm64` (Apple-silicon Macs); the InvyoX Cloud image only for `linux/amd64`.
 
 ## Branch rules (GitHub repository rulesets)
 
