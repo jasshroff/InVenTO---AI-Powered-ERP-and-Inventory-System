@@ -6,58 +6,108 @@
 
 ## 1. System Architecture Overview
 
+### 1.1 Runtime architecture (one store)
+
+InVenTO runs on one PC per store. Every counter, phone and tablet on the shop Wi-Fi opens it in a
+browser through a single address: Nginx serves the app and forwards `/api`, `/api/ai` and
+`/socket.io`, so no other port has to be reachable. The only connection that leaves the store is the
+outbound HTTPS link to InvyoX Cloud.
+
 ```mermaid
 graph TB
-    subgraph Client["Frontend · React 19 + Vite 8"]
-        UI[Pages & Modals]
-        StoreWiz[Setup Wizard & Settings]
-        VoiceUI[Voice Assistant]
-        Scanner[Camera & Barcode Scanner]
-        Redux[Redux Toolkit Store]
-        API[Axios API Layer]
-        Socket[Socket.IO Client & Live Sync]
+    subgraph Browser["Browsers on the shop Wi-Fi · counters, phones, tablets · React 19 + Vite SPA"]
+        Scanner["USB / Bluetooth /<br/>camera scanning"]
+        Voice["Voice Assistant<br/>(browser speech recognition)"]
+        Pages["Pages: Billing, Inventory, Orders, Schemes,<br/>Accounting, Reports, Settings, Support, Add-ons"]
+        Redux["Redux Toolkit store"]
+        Axios["Axios client"]
+        SockC["Socket.IO client"]
+        Scanner --> Pages
+        Voice --> Pages
+        Pages --> Redux --> Axios
+        Pages --> SockC
     end
 
-    subgraph Backend["Backend · Node/Express + TypeScript"]
-        Routes[REST API Routes]
-        Assistant[NLU Assistant & Tool Registry]
-        Services[Ledger, Schemes, Realtime Services]
-        Middleware[Auth, Role & Error Middleware]
-        Models[Mongoose Models & Atomic Counters]
-        SocketSrv[Socket.IO Server]
+    Nginx["Nginx web server · :5173 HTTP · :5443 HTTPS (local CA)<br/>serves the SPA · proxies /api, /api/ai, /socket.io"]
+
+    subgraph Backend["Backend API · Express + TypeScript · :5001"]
+        Gate["JWT auth · role permissions ·<br/>feature switches · licence gate"]
+        Routes["REST routes"]
+        Services["Ledger · GST · pricing · schemes"]
+        Assistant["Assistant:<br/>NLU rules + tools"]
+        Plugins["Add-ons in<br/>QuickJS sandbox"]
+        SockS["Socket.IO server<br/>(live sync)"]
+        Connector["InvyoX connector: licence,<br/>signed commands, diagnostics"]
+        Gate --> Routes
+        Routes --> Services
+        Routes --> Assistant
+        Routes --> Plugins
+        Routes --> SockS
+        Routes --> Connector
     end
 
-    subgraph AI["AI Service · Python FastAPI"]
-        Intent[Intent Classifier & Dataset]
-        Trends[Sales Trends & Insights]
-        Forecast[Revenue Forecast]
-        Seasonal[Seasonal Demand & Indian Festivals]
-        Recs[Smart Recommendations]
+    subgraph AI["AI Service · FastAPI · :8000"]
+        Intent["Intent classifier<br/>(NumPy, self-trained)"]
+        Analytics["Trends · forecasts · seasonal demand ·<br/>customer insights · recommendations"]
     end
 
-    subgraph Data["Data Layer"]
-        Mongo[(MongoDB 7.0)]
+    Mongo[("MongoDB 7.0<br/>invento database")]
+    Twilio["Twilio<br/>SMS / WhatsApp"]
+
+    subgraph Cloud["InvyoX Cloud · hosted by InvyoX · :7001"]
+        Bridge["Connector API: Software IDs,<br/>licences, tickets, commands"]
+        Console["Support Console: stores, inbox,<br/>CRM, releases"]
+        CloudDB[("invyox_cloud<br/>database")]
+        Bridge --> CloudDB
+        Console --> CloudDB
     end
 
-    UI --> Redux --> API
-    Scanner --> UI
-    VoiceUI --> Assistant
-    API -->|REST :5001| Routes
-    Socket <-->|WebSocket| SocketSrv
-    Routes --> Services --> Models --> Mongo
-    Assistant -->|REST :8000| Intent
-    API -->|REST :8000| AI
-    AI --> Mongo
+    Agents["InvyoX support staff"]
+    Claude["Claude API<br/>(optional ticket classifier)"]
+
+    Axios -->|/api · /api/ai| Nginx
+    SockC <-->|/socket.io| Nginx
+    Nginx -->|/api · /socket.io| Gate
+    Nginx -->|/api/ai| Analytics
+    Assistant -->|/api/ai/intent| Intent
+    Services --> Mongo
+    Analytics --> Mongo
+    Intent -.->|staff feedback for retraining| Mongo
+    Routes -->|campaigns| Twilio
+    Connector -->|outbound HTTPS only: heartbeats,<br/>licence, tickets, commands| Bridge
+    Agents --> Console
+    Console -.-> Claude
 ```
 
 | Service | Port / Protocol | Tech Stack |
 |---------|-----------------|-----------|
-| **Frontend** | `5173` (HTTP)<br>`5443` (HTTPS) | React 19, Vite 8, TypeScript, Redux Toolkit, Recharts, Lucide React, Socket.IO Client, HTML5 Camera Scanner |
-| **Backend** | `5001` | Express 4, TypeScript, Mongoose 8, JWT, bcryptjs, Socket.IO, bwip-js (barcodes), Twilio, XLSX |
-| **AI Service** | `8000` | FastAPI, PyMongo, NumPy (intent classifier written from scratch, trained at build time) |
-| **Database** | `27017` | MongoDB 7.0 (Docker / Local) |
-| **HTTPS Bridge** | `5443` | Nginx + Local CA (`scripts/setup-https.sh`) for mobile camera scanning |
-| **InvyoX Cloud** | `7001` | Express, TypeScript, Mongoose, Zod — support bridge, Support Console, CRM, Software IDs & licences (hosted by InvyoX; compose profile `support-cloud` locally) |
+| **Web server** | `5173` (HTTP)<br>`5443` (HTTPS) | Nginx serving the built SPA; proxies `/api`, `/api/ai`, `/socket.io`; local certificate authority for phones (`frontend/tls/`, `scripts/setup-https.sh`) |
+| **Frontend** | via the web server (Vite dev server `5173` in development) | React 19, Vite 8, TypeScript, Redux Toolkit, React Router, Recharts, Lucide icons, ZXing camera scanning, Socket.IO client |
+| **Backend** | `5001` | Node.js 20, Express 4, TypeScript, Mongoose 8, JWT + bcryptjs, Socket.IO, bwip-js (barcodes), Twilio, SheetJS (Excel), Multer, QuickJS (add-on sandbox) |
+| **AI Service** | `8000` | Python 3.11, FastAPI, PyMongo, NumPy (intent classifier written from scratch, trained at build time) |
+| **Database** | `27017` | MongoDB 7.0 (`invento`; InvyoX Cloud uses its own `invyox_cloud`) |
+| **InvyoX Cloud** | `7001` | Node.js 20, Express, TypeScript, Mongoose, Zod; Ed25519-signed commands; optional Claude classifier. Hosted by InvyoX (compose profile `support-cloud` for local development) |
+
+In development (`docker-compose.yml`) the API, AI service and MongoDB ports are also published on the
+host. In a store install (`installer/docker-compose.yml`) only the web server is reachable.
+
+### 1.2 Delivery pipeline
+
+```mermaid
+graph LR
+    Dev["Developer branch"] -->|push| CI["CI: typecheck, build,<br/>tests, Docker builds"]
+    Dev -->|push| Sec["Security: secret scan,<br/>dependency audit, Semgrep"]
+    CI & Sec --> PR["Pull request → main"]
+    PR -->|green CI on main| CD["CD: build images<br/>linux/amd64 + linux/arm64"]
+    CD --> GHCR[("GitHub Container Registry<br/>ghcr.io/jasshroff/invento-*")]
+    CD --> Rel["Release workflow:<br/>Windows & Mac packages"]
+    Rel --> GHRel["GitHub Release<br/>v&lt;date&gt;-&lt;sha&gt;"]
+    GHRel -->|technician downloads| Store["Store PC: Install InVenTO<br/>(Docker Desktop)"]
+    GHCR -->|pulls images, token with read:packages| Store
+```
+
+Offline packages bundle the images so the store PC needs no registry access. Kubernetes manifests
+generated by Docker Compose Bridge live in `bridge/`.
 
 ---
 
@@ -295,45 +345,133 @@ InVenTO---AI-Powered-ERP-and-Inventory-System/
 
 ## 3. Core Modules & Functionality
 
-### 3.1 Setup Wizard & Multi-Store Customization
-- **First-Run Guard**: If `settings.setup_completed` is false, the application automatically redirects authenticated admins to the onboarding wizard (`/setup`).
+### 3.1 Setup Wizard & Store Customization
+- **First-Run Guard**: a database with no users and `setup_completed` false sends everyone to the
+  wizard (`/setup`); on an existing install the wizard opens for an admin (without the account step).
+- **Wizard steps**: InvyoX **Software ID + PIN** (verified with InvyoX Cloud; skipped only with
+  `INVYOX_LICENCE_REQUIRED=false`) → edition → store identity → metals, rates & numbering → bank/UPI
+  & invoice terms → permissions (InvyoX connection and licence terms, diagnostics, add-ons,
+  camera/microphone) → owner account.
 - **Store Configuration (`/settings`)**:
-  - **Identity**: Business name, tagline, logo, BIS hallmark mark, owner info.
-  - **Taxation**: GSTIN, state code, jewellery GST (3%), repair GST (18%).
-  - **Metal Rates**: Live daily rate board (Gold 24K/22K/18K/14K, Silver, Platinum).
-  - **Counter Policies**: Max salesperson/manager discounts, Section 269ST cash limits (₹2 Lakh rule), credit sales toggle.
-  - **Numbering Prefixes**: Customizable prefixes for Invoices (`INV`), Approvals (`APR`), Silver Invoices, Tags (`TAG`), Item Codes (`IT`), and Customer Codes (`CUST`).
-  - **Banking & UPI**: Account number, IFSC, Branch, dynamic UPI QR generation.
+  - **Identity**: business name, tagline, logo, BIS registration, owner info.
+  - **Taxation**: GSTIN, state code, jewellery GST (default 3%), repair GST (default 18%).
+  - **Metal Rates**: daily rate board (Gold 24K/22K/18K/14K, Silver, Platinum), also editable from the dashboard.
+  - **Numbering Prefixes**: invoices (`INV`), approvals (`APR`), optional silver invoice/approval
+    prefixes (default `<gold prefix>-S`), tags (`TAG`), item codes (`IT`), customer codes (`CUST`).
+  - **Banking & UPI**: account number, IFSC, branch, dynamic UPI QR.
+  - **Invoice design, billing rules, roles & permissions, features, tags, messages, appearance**
+    (see README → *Make it yours*). Changes reach every counter within seconds.
 
 ### 3.2 Inventory & Barcode Tracking
 - **Item Categories**: Gold, Silver, Diamond, Platinum (stones recorded per piece with their weights).
-- **Detailed Weight Accounting**: Gross weight, stone deduction, net weight, hallmark unique ID (HUID).
-- **Flexible Making Charges**: Calculated per gram, fixed amount, or percentage.
-- **Barcode & Tag Printing**: Integrated Code128 generation via `bwip-js` with thermal label previews.
+- **Weight Accounting**: gross weight, stone deduction, net weight, purity, hallmark unique ID (HUID).
+- **Making Charges**: per gram, fixed amount or percentage, plus wastage / value-addition %.
+- **Barcode & Tag Printing**: Code128 via `bwip-js`; tag size, layout and content set in Settings → Tags.
+- **Lookup by scan**: barcode, item code, HUID or tag number (`GET /api/inventory/lookup`) — finds the
+  piece whether in stock, sold or out on approval.
 
 ### 3.3 POS Billing & Approvals
-- **Billing Types**: Gold, Silver, Mixed metals, or Try-at-Home **Approval Memo**.
-- **Split Payments**: Simultaneous payment via Cash, Card, UPI, Bank Transfer, Cheque, and Customer Udhaar (Credit).
-- **Approval Workflow**: Items sent on approval can be converted into a final tax invoice or returned to inventory with one click.
-- **Printing**: Clean printable tax invoices with GST breakups, terms & conditions, and UPI QR code.
+- **Bill types**: tax invoice (`sale`) or try-at-home **approval note** (`approval`), for gold, silver
+  or mixed metals, each with its own numbering.
+- **Pricing**: weight × today's rate for the purity, wastage/VA, making, stones; salespeople can't
+  bill below today's rate or beyond their discount limit.
+- **Split Payments**: cash, card, UPI, bank transfer, cheque, scheme redemption, order advance, and
+  credit (udhaar) settled later with receipts.
+- **Old gold / silver exchange**: by touch % with melting deduction, deducted from the bill.
+- **Approval Workflow**: convert an approval note to a sale or return the pieces to stock.
+- **Cancellations**: owner only; reverse stock and post a credit note.
+- **Printing**: Classic, Modern, Minimal or 80 mm thermal layouts, A4/A5, 1–3 labelled copies, UPI QR.
 
-### 3.4 Custom Orders & Karigar Workflow
+### 3.4 Custom Orders, Repairs & Karigar Workflow
 - **Order Types**: `repair` and `custom`.
 - **Order Lifecycle**: `received` → `at_karigar` → `in_progress` → `ready` → `delivered` (or `cancelled`).
-- **Karigar Tracking**: Assignment of artisan/goldsmith, due dates, advance payments, and customer receipts.
+- **Karigar Tracking**: artisan assignment and due dates; advances recorded against the order and
+  adjusted on delivery; a finished custom piece goes into stock, ready to bill.
+- **Printing** (`/order/:id`): repair receipt / job card, order booking slip, repair tax invoice.
 
-### 3.5 Physical Stock Audit & Camera Scanning
-- **Barcode & Camera Scanning**: Scan barcodes via hardware USB/Bluetooth scanners or mobile camera over HTTPS (`:5443`).
-- **Instant Reconciliation**: Highlights *Found*, *Missing*, and *Unexpected* items in real time with audio/haptic feedback.
+### 3.5 Physical Stock Count & Camera Scanning
+- **Counts**: a manager starts a count for all stock or one metal / counter; every counter scans
+  together and progress updates live.
+- **Scan results**: `found`, `duplicate`, `unknown`, `sold`, `on_approval`, `deleted`, `out_of_scope`
+  — with sound and vibration feedback. Each piece counts once even if two counters scan it.
+- **Completion**: freezes the result; pieces not scanned are reported missing with weight and value at
+  today's rate, exportable as CSV. Stock is never changed automatically.
+- **Scanning**: USB/Bluetooth scanners anywhere on the page, or the camera on phones/tablets over HTTPS (`:5443`).
 
-### 3.6 Gold Savings Schemes (Chit Funds)
-- **Flexible Plans**: 11+1 month plans, fixed monthly contribution, bonus maturity calculations.
-- **Installment Tracking**: Real-time customer payment ledger and redemption at billing.
+### 3.6 Gold Savings Schemes
+- **Amount schemes**: fixed monthly instalment; at maturity the store adds a bonus (instalments,
+  percent or none — e.g. "pay 11, we pay the 12th").
+- **Weight schemes**: each instalment buys gold grams at that day's 22K rate; the grams are redeemed
+  at the current rate.
+- **Limits & redemption**: at most 12 months (so they aren't public deposits); instalments are tracked
+  per enrolment and the total is redeemed against a bill.
 
-### 3.7 AI Assistant & Predictive Intelligence
-- **Voice & Chat Assistant**: Natural language commands (e.g. *"Show today's gold sales"*, *"Check stock of 22k bangles"*, *"Current gold rate"*).
-- **Seasonal Forecasts**: Demand forecasting aligned with Indian buying patterns (Dhanteras, Diwali, Akshaya Tritiya, Wedding seasons).
-- **Inventory Insights**: Automated detection of fast-moving vs slow-moving aged stock.
+### 3.7 Accounting & GST
+- **Double entry**: every bill, receipt, purchase, old-gold deal, expense, bank deposit and
+  cancellation posts a balanced voucher (`backend/src/services/ledger.ts`).
+- **Books & statements**: day book, ledgers (cash, bank, parties), trial balance, P&L, financial
+  position, customer & supplier outstanding; manual expense, contra and capital vouchers.
+- **GST**: CGST+SGST or IGST by place of supply, HSN 7113/7114/7118, credit notes on cancellation,
+  GSTR-1 (B2B, B2CL, B2CS, HSN, CDN) with CSV export, GSTR-3B with input-tax-credit set-off.
+- **Compliance guards**: cash ≥ ₹2 lakh per bill blocked (Sec 269ST), PAN above ₹2 lakh (Rule 114B),
+  warnings for gold without HUID and cash expenses above ₹10,000 (Sec 40A(3)).
+
+### 3.8 Purchases & Old Metal
+- **Suppliers & bills**: supplier bills with input tax credit and supplier payments.
+- **Old metal**: URD old-gold purchases with seller identity; old-metal stock tracked as melted / sent
+  to refinery.
+
+### 3.9 Customers, Messaging & Reports
+- **Customers**: profiles with PAN/Aadhaar, loyalty points, purchase history and statements; Excel
+  import/export.
+- **Messaging**: SMS / WhatsApp campaigns to customer segments from editable templates (`{name}`,
+  `{store}`, `{gold_rate}`…); sent through Twilio when configured, otherwise simulated.
+- **Reports**: sales register (CSV), stock valuation at today's rates, staff performance, customer
+  statements.
+
+### 3.10 AI Assistant & Predictive Intelligence
+- **Voice & Chat Assistant**: the browser's speech recognition turns speech into text; the backend
+  asks the AI service's intent classifier (22 intents, English/Hinglish/Hindi) what is meant, pulls
+  numbers, dates, names and metals out with rules (`assistant/nlu.ts`) and answers from the database
+  with role checks (e.g. *"cash in hand"*, *"aaj ki sale"*, *"kitna 22K stock hai"*).
+- **Self-trained model**: trained from scratch at image build on ~7,000 generated phrasings; uncertain
+  answers offer "Did you mean…", and staff choices retrain it in the background.
+- **Analytics** (`/analytics`): sales trends, inventory insights (fast-moving vs slow / aged stock),
+  customer insights, revenue forecast, seasonal demand around Akshaya Tritiya, wedding seasons,
+  Dhanteras & Diwali, and reorder recommendations.
+
+### 3.11 Roles, Security & Multi-Counter Sync
+- **Roles**: Owner (everything), Manager, Salesperson; each permission adjustable in Settings → Roles,
+  and whole modules can be switched off (they disappear from the menu and the API).
+- **Sessions**: JWT sign-in; deactivation, role change or password reset applies to open sessions
+  immediately; repeated wrong passwords lock that login for 15 minutes.
+- **Multi-counter**: stock is reserved atomically (two counters can't sell the same piece), dues can't
+  be collected twice, and every change is broadcast over Socket.IO so other screens refresh and show
+  who did what.
+
+### 3.12 InvyoX Support, Licence & Add-ons
+- **Connector** (`backend/src/support/`): outbound-only HTTPS link to InvyoX Cloud; heartbeats carry
+  software and health facts, never customer or business records.
+- **Licence**: the Software ID claimed in setup gives a signed licence lease (30 days) renewed on every
+  check-in. Without a valid licence, or when InvyoX suspends the store, the API answers 423 except
+  sign-in, settings and Support.
+- **Support**: chat that becomes tracked tickets; owner-started **Support Sessions** with a one-time
+  code and a chosen scope; every remote command is Ed25519-signed, checked against the owner's
+  approval, recorded in Support → History and can be rolled back.
+- **Add-ons**: store-specific reports and dashboard figures written by InvyoX, approved by the owner,
+  run in a QuickJS sandbox with read-only data projections; can be disabled or removed.
+- **InvyoX Cloud** (`cloud/`): issues Software IDs and licences, and runs the Support Console —
+  stores, support inbox with SLAs and macros, CRM with account health, product feedback, and release
+  channels — with role-based permissions and TOTP sign-in.
+
+### 3.13 Store Installation, Backups & Updates
+- **Installer** (`installer/`): Windows and Mac packages from GitHub Releases install Docker Desktop if
+  needed, write per-store secrets, pull or load the images, set up HTTPS and the firewall, and add a
+  desktop shortcut.
+- **Backups**: daily at 21:00 (`backups/`, newest 30 kept, optional copy folder), **Backup now** and
+  **Restore a backup** launchers.
+- **Updates & rollback**: run a newer package's installer (it backs up first); run the previous one
+  to roll back.
 
 ---
 
@@ -392,12 +530,11 @@ the store connector protocol in [docs/INVYOX_SUPPORT.md](../docs/INVYOX_SUPPORT.
 
 ### Option A: Docker Full-Stack (Recommended)
 ```bash
-# Start all containers in background
-docker compose up -d --build
-
-# Open frontend in browser
-http://localhost:5173
+cp .env.example .env             # set JWT_SECRET; INVYOX_LICENCE_REQUIRED=false to try it without InvyoX
+docker compose up -d --build     # MongoDB, backend, AI service, web server
+# add --profile support-cloud to also run a local InvyoX Cloud (console: http://localhost:7001/console/)
 ```
+Open http://localhost:5173 (phones: `https://<IP>:5443` after Option C).
 
 ### Option B: Local Development
 ```bash
