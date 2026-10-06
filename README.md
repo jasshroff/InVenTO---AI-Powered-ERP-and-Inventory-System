@@ -1,44 +1,54 @@
 # InVenTO: AI-Powered Inventory & ERP System
 
-**InVenTO** is a comprehensive Enterprise Resource Planning (ERP) system built with Next.js, Tailwind CSS, and MongoDB. It provides robust tools for inventory management, sales tracking, purchases, customer relationship management (CRM), and intelligent analytics powered by Gemini AI.
+**InVenTO** is an ERP and inventory system for jewellery stores and multi-metal retailers: counter
+billing by weight and today's rate, HUID-tagged stock, automatic double-entry accounting, GST returns,
+gold savings schemes, custom orders, live stock counts with barcode and camera scanning, and a voice
+assistant that runs on its own self-trained model. It runs on one PC per store (Docker Desktop on
+Windows or Mac); every other counter, tablet and phone on the shop Wi-Fi uses it in a browser.
 
 ## 🚀 Key Features
 
-- **🛍️ POS Billing**: Fast, real-time point-of-sale interface for generating invoices.
-- **📦 Inventory Management**:
-  - Add, edit, and delete products.
-  - Track stock levels with real-time updates.
-  - Product categorization and search.
-- **📊 Financial Reports**:
-  - Daily, monthly, and yearly sales reports.
-  - Profit and loss (P&L) analysis.
-  - Expense tracking.
-- **👥 Customer & Supplier Management**:
-  - Maintain customer and supplier databases.
-  - Track outstanding balances.
-- **🔮 AI Insights**:
-  - Use Gemini AI to generate business insights and analysis on your data.
-- **🔐 Authentication**:
-  - Secure login system with role-based access (Admin/Staff).
+- **🛍️ Counter billing (POS)**: weight × today's rate, wastage/VA, making charges, stones, split
+  payments, old-gold exchange, credit (udhaar) and approval notes, printed or thermal invoices.
+- **📦 Inventory & tags**: HUID, purity and stone weights; barcode tag printing; scan by USB/Bluetooth
+  scanner or phone camera; multi-counter live stock counts.
+- **📒 Accounting & GST**: every transaction posts a balanced voucher (day book, cash/bank books, trial
+  balance, P&L); CGST+SGST / IGST, GSTR-1 and GSTR-3B; Indian compliance guards (269ST, PAN, HUID).
+- **🪙 Schemes, orders & purchases**: monthly gold savings schemes, repair and custom orders with
+  karigar tracking, supplier bills with ITC and URD old-gold purchases.
+- **👥 Customers & messaging**: CRM with loyalty and statements, Excel import/export, SMS / WhatsApp
+  campaigns (Twilio).
+- **🔮 AI**: sales trends, revenue forecasts and seasonal (Indian festival) demand; a voice/text
+  assistant in English, Hinglish and Hindi, with no external AI service or API key.
+- **🔐 Roles & live sync**: Owner / Manager / Salesperson permissions you can tune; every counter
+  updates live (Socket.IO).
+- **🛟 InvyoX support & licensing**: owner-approved support sessions, signed remote changes, add-ons
+  in a sandbox, licence check-in with InvyoX Cloud.
+- **🏪 One-click store installers**: Windows and Mac packages published as GitHub Releases, with
+  HTTPS for phones, firewall setup and daily backups.
 
 ## 🛠️ Tech Stack
 
-- **Frontend**: Next.js 14 (App Router), React 18
-- **Styling**: Tailwind CSS, Lucide Icons
-- **Database**: MongoDB (Local/Atlas)
-- **Backend**: Node.js, Express, TypeScript, Mongoose
-- **AI Integration**: Google Gemini API
-- **Authentication**: JSON Web Tokens (JWT)
+| Part | Technology |
+|------|------------|
+| **Frontend** | React 19, Vite 8, TypeScript, Redux Toolkit, React Router, Recharts, Lucide icons, ZXing (camera scanning), Socket.IO client; served by Nginx with a local CA for HTTPS |
+| **Backend** | Node.js 20, Express 4, TypeScript, Mongoose 8, Socket.IO, JWT + bcrypt, bwip-js (barcodes), Twilio, SheetJS (Excel), QuickJS sandbox for add-ons |
+| **AI service** | Python 3.11, FastAPI, PyMongo, NumPy (intent classifier written from scratch, trained at build time) |
+| **InvyoX Cloud** | Node.js 20, Express, TypeScript, Mongoose, Zod; Ed25519-signed commands; optional Claude ticket classifier |
+| **Database** | MongoDB 7.0 |
+| **Delivery** | Docker Compose, GitHub Actions (CI, security scans, CD to GitHub Container Registry, Releases), Windows/Mac installers, Kubernetes manifests |
 
 ## 📋 Prerequisites
 
-- **Node.js**: >= 20.x
-- **MongoDB**: Local installation or MongoDB Atlas account
+- **To run it**: [Docker Desktop](https://www.docker.com/products/docker-desktop/) (nothing else).
+- **To develop without Docker**: Node.js 20+, Python 3.11+, MongoDB 7.0 (local or Atlas).
 
 ## 🏪 Installing at a store (Windows / Mac)
 
-Stores don't build anything: `installer/package.sh` turns a published CD build into
-`InVenTO-<version>-windows.zip` / `-mac.zip`; on the store's main PC unzip it and double-click
+Stores don't build anything: every build published from `main` becomes a
+[GitHub Release](https://github.com/jasshroff/InVenTO---AI-Powered-ERP-and-Inventory-System/releases)
+with `InVenTO-<version>-windows.zip` and `-mac.zip` (offline packages with the images bundled can be
+added from *Actions → Release*). On the store's main PC unzip it and double-click
 **Install InVenTO**. It installs Docker Desktop if needed, gives the store its own secrets, starts
 InVenTO, sets up HTTPS for phones and the firewall, and schedules daily backups (with restore and
 update built in). Guide: [installer/README.md](installer/README.md).
@@ -48,9 +58,15 @@ update built in). Guide: [installer/README.md](installer/README.md).
 The only prerequisite is [Docker Desktop](https://www.docker.com/products/docker-desktop/).
 
 ```bash
-cp .env.example .env              # optional: set JWT_SECRET, time zone, Twilio etc.
+cp .env.example .env              # set JWT_SECRET; optionally time zone, Twilio, InvyoX etc.
 docker compose up -d --build      # build and start MongoDB, API, AI service, frontend
 ```
+
+Setup needs a Software ID from InvyoX Cloud (see *Licence* below). To try InVenTO on your own
+machine, either set `INVYOX_LICENCE_REQUIRED=false` in `.env` (development only), or run the local
+InvyoX Cloud too: `docker compose --profile support-cloud up -d` with
+`INVYOX_CLOUD_URL=http://invyox-cloud:7001` and `INVYOX_ALLOW_INSECURE_CLOUD_URL=true`
+(console at http://localhost:7001/console/, see [docs/INVYOX_CONSOLE.md](docs/INVYOX_CONSOLE.md)).
 
 | Service  | URL                          |
 |----------|------------------------------|
@@ -158,7 +174,7 @@ if another counter changes settings meanwhile.
 effect immediately on their open sessions; changing your own password signs out your other devices;
 repeated wrong passwords lock that login for 15 minutes.
 
-### InvyoX support (optional, owner-approved)
+### InvyoX support, add-ons and licence
 
 Menu → **Support** lets the owner chat with InvyoX (each request becomes a tracked ticket) and,
 when they choose, start a **Support Session**: pick exactly what InvyoX may do, read out a one-time
@@ -170,17 +186,20 @@ There is no hidden developer access, and no customer or business records are sen
 figures — without changing the shared software. The owner approves each one (seeing what data it
 reads); it runs in a sandbox and can be switched off, removed or restored at any time.
 
-**Licence:** once a store has connected to InvyoX it needs a licence that renews automatically on
-every check-in (valid 30 days). If InvyoX suspends the store, or it can't check in for longer than
-that, InVenTO locks — only sign-in and Support keep working — and unlocks at the next successful
-check-in. Without `INVYOX_CLOUD_URL` a never-connected install runs fully offline.
+**Licence:** every install needs a licence from InvyoX: setup claims the store's Software ID, and the
+licence renews automatically on every check-in (valid 30 days). Until it is activated, if InvyoX
+suspends the store, or if it can't check in for longer than that, InVenTO locks — only sign-in and
+Support keep working — and unlocks at the next successful check-in. `INVYOX_LICENCE_REQUIRED=false`
+turns this off for development only.
 Architecture, trust model and APIs: [docs/INVYOX_SUPPORT.md](docs/INVYOX_SUPPORT.md).
 
 ### CI/CD and branch rules
 
 Every push to every branch runs CI (typecheck, build, tests, Docker builds) and security checks
-(secret scan, dependency audit, Semgrep); `main` only changes through pull requests with those checks
-passing, and each green `main` build is published to GitHub Container Registry. Details:
+(secret scan, dependency audit, Semgrep). The rulesets in `.github/rulesets/` require changes to
+`main` to come through pull requests with those checks passing; GitHub enforces them only on a public
+repository or a GitHub Pro / Team plan, so on this private repository they are a convention. Each green `main` build is published to GitHub Container Registry (linux/amd64 and
+linux/arm64) and released as Windows / Mac installer packages. Details:
 [docs/CI_CD.md](docs/CI_CD.md).
 
 ### The assistant's own model (no external AI, no API key)
@@ -199,89 +218,127 @@ learns the way your counter talks. Retrain by hand with
 `docker compose exec ai-service python -m intent.train --feedback`.
 
 
-## 🏃‍♂️ Quick Start
+## 🏃‍♂️ Local development (without Docker)
 
-Follow these steps to get the project running on your local machine.
+Run MongoDB 7.0 locally (or use Atlas), then start each service in its own terminal.
 
-### 1. Backend Setup
+### 1. Backend (port 5001)
 
 ```bash
-# Navigate to backend directory
 cd backend
-
-# Install dependencies
 npm install
-
-# Create a .env file with your MongoDB URL
-cp .env.example .env
-
-# Edit .env with your MongoDB connection string
-# MONGODB_URI=mongodb+srv://your_user:[EMAIL_ADDRESS]/invento?appName=Cluster0
-
-# Run the server
+cat > .env <<'EOF'
+MONGO_URI=mongodb://localhost:27017/invento
+PORT=5001
+JWT_SECRET=dev-secret-change-me
+INVYOX_LICENCE_REQUIRED=false
+EOF
 npm run dev
 ```
 
-The backend server will start on `http://localhost:5001`.
+`PORT=5001` matters: without it the API listens on 5000, but the frontend's dev proxy expects 5001.
 
-### 2. Frontend Setup
+### 2. AI service (port 8000)
 
 ```bash
-# Navigate to frontend directory
+cd ai-service
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python -m intent.train                       # train the assistant's model (~20 s)
+MONGO_URI=mongodb://localhost:27017/invento JWT_SECRET=dev-secret-change-me \
+  uvicorn main:app --reload --port 8000
+```
+
+`JWT_SECRET` must match the backend's, so the AI service accepts the same sign-in tokens.
+
+### 3. Frontend (port 5173)
+
+```bash
 cd frontend
-
-# Install dependencies
 npm install
-
-# Run the development server
 npm run dev
 ```
 
-The frontend will be available at `http://localhost:5173`.
+Open http://localhost:5173. Vite proxies `/api`, `/api/ai` and `/socket.io` to the backend and AI
+service, just like Nginx does in Docker.
 
-### 3. Login Credentials
+### 4. First sign-in
 
-Use these credentials to log in:
+A new database opens the **setup wizard**, which creates the owner's account (see *First-run store
+setup* above). For a quick development login instead, run `npx ts-node scripts/seedAdmin.ts` in
+`backend/`: it creates `admin@invento.com` / `admin123` — change that password before using the
+database for anything real.
 
-- **Email**: `[EMAIL_ADDRESS]`
-- **Password**: `password`
+### Tests
+
+`npm test` in `backend/`, `cloud/` and `frontend/` (backend and cloud tests need a `mongod` binary on
+`PATH`; they start a throwaway one).
 
 ## 📂 Project Structure
 
 ```
-InVenTO---
-├── backend/          # Node.js/Express API Server
-│   ├── src/          # Source code (Controllers, Models, Routes)
-│   ├── middleware/   # Authentication middleware
-│   └── .env          # Environment variables
-└── frontend/         # Next.js Application
-    ├── src/app/      # Pages (Dashboard, POS, Products, etc.)
-    ├── src/components/ # Reusable UI components
-    ├── src/lib/        # API services and utilities
-    └── .env          # Environment variables
+InVenTO---AI-Powered-ERP-and-Inventory-System/
+├── frontend/                 # React 19 + Vite SPA, served by Nginx (HTTP 5173 / HTTPS 5443)
+│   ├── src/pages/            # Dashboard, Billing (POS), Inventory, Orders, Schemes, Stock audit, Support, Add-ons…
+│   ├── src/components/       # Layout, camera scanner, voice assistant, invoice/tag/UPI components
+│   ├── src/store/            # Redux Toolkit store and slices
+│   ├── src/services/api.ts   # Axios API client (/api, /api/ai)
+│   ├── nginx.conf            # Web server; proxies /api, /api/ai and /socket.io
+│   └── tls/                  # Local CA + certificate for HTTPS on phones
+├── backend/                  # Express + TypeScript API (port 5001) and Socket.IO
+│   ├── src/routes/           # REST endpoints (auth, billing, inventory, accounting, reports, support…)
+│   ├── src/models/           # Mongoose models
+│   ├── src/assistant/        # Natural-language assistant and its tools
+│   ├── src/support/          # InvyoX connector: licence, remote commands, diagnostics, repair
+│   ├── src/plugins/          # Store add-ons running in a QuickJS sandbox
+│   ├── scripts/              # Seed admin, fresh start, DB maintenance
+│   └── test/
+├── ai-service/               # Python FastAPI (port 8000): analytics, forecasts, intent model
+│   └── intent/               # Self-trained intent classifier (dataset, model, training)
+├── cloud/                    # InvyoX Cloud: support bridge, Support Console, CRM, licences (port 7001)
+│   ├── src/                  # API, routes, CRM, signing, SLAs, ticket classification
+│   ├── public/               # Support Console web app
+│   └── scripts/              # Console account / MFA maintenance
+├── installer/                # Store installers: Windows (.cmd + PowerShell), Mac (.command + sh), package.sh
+├── docs/                     # CI/CD, InvyoX support and console guides
+├── scripts/                  # setup-https.sh, apply-branch-rules.sh
+├── bridge/                   # Kubernetes manifests generated by Docker Compose Bridge
+├── test-support/             # Throwaway mongod for backend / cloud tests
+├── .github/                  # CI, Security, CD and Release workflows; rulesets; Dependabot
+├── docker-compose.yml        # Full stack for development
+└── .env.example              # Environment variable template
 ```
+
+Every file, with what it does: [.antigravity/walkthrough.md](.antigravity/walkthrough.md#2-project-file-structure).
 
 ## 🔧 Configuration
 
-Ensure your MongoDB URI is correctly set in both `.env` files:
+With Docker, all settings live in the root `.env` (template: [.env.example](.env.example)):
 
-**Backend** (`backend/.env`):
-```env
-MONGODB_URI=your_mongodb_connection_string
-PORT=5001
-```
+| Variable | Purpose |
+|----------|---------|
+| `JWT_SECRET`, `JWT_EXPIRES_IN` | Sign-in token secret (set a long random value) and lifetime |
+| `CORS_ORIGIN`, `TZ` | Allowed browser origins for direct API access; store time zone (default `Asia/Kolkata`) |
+| `TLS_HOSTS` | Addresses the HTTPS certificate covers (written by `scripts/setup-https.sh`) |
+| `TWILIO_*` | Real SMS / WhatsApp delivery for campaigns (otherwise simulated) |
+| `INVYOX_CLOUD_URL`, `INVYOX_CLOUD_PUBLIC_KEY` | InvyoX Cloud address and its command-signing public key |
+| `INVYOX_LICENCE_REQUIRED` | `true` (default); `false` only for development |
+| `CONNECTOR_SECRET_KEY` | Key that seals the store's connector secrets |
+| `CONSOLE_JWT_SECRET`, `INVYOX_*`, `CRM_*`, `TICKET_CLASSIFIER` | InvyoX Cloud / Support Console (profile `support-cloud`) |
 
-**Frontend**: nothing to configure — the app calls `/api` on its own address (Vite's dev server
-proxies it to `localhost:5001` / `localhost:8000`). Only if the API lives elsewhere, set
-`VITE_API_BASE` (e.g. `https://erp.example.com/api`).
+Without Docker, the backend reads `backend/.env` (`MONGO_URI`, `PORT`, plus the variables above) and
+the AI service reads `MONGO_URI`, `JWT_SECRET` and `TZ` from its environment.
+
+**Frontend**: nothing to configure — the app calls `/api` on its own address. Only if the API lives
+elsewhere, set `VITE_API_BASE` (e.g. `https://erp.example.com/api`), `VITE_AI_BASE` and
+`VITE_SOCKET_URL`.
 
 ## 🤝 Contributing
 
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
+1. Create a branch from `main` (`git checkout -b feature/my-change`)
+2. Commit and push it; CI and the security checks run on every push
+3. Open a pull request into `main` and merge it once all checks pass
+   (see [docs/CI_CD.md](docs/CI_CD.md) and [.github/pull_request_template.md](.github/pull_request_template.md))
 
 ## 📄 License
 
