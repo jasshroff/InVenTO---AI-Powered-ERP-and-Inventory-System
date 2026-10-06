@@ -27,7 +27,7 @@
 - **Styling**: Tailwind CSS, Lucide Icons
 - **Database**: MongoDB (Local/Atlas)
 - **Backend**: Node.js, Express, TypeScript, Mongoose
-- **AI Integration**: Google Gemini API
+- **AI Integration**: Self Trained AI Model
 - **Authentication**: JSON Web Tokens (JWT)
 
 ## 📋 Prerequisites
