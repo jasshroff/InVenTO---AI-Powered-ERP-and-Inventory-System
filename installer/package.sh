@@ -79,13 +79,14 @@ EOF
 }
 
 save_images() {  # save_images <dir> <amd64|arm64>
+  local img file   # local: build() calls this and has its own $name
   mkdir -p "$1"
   for img in "mongo:7.0" $(for s in $SERVICES; do echo "$PREFIX-$s:$VERSION"; done); do
-    name=$(echo "$img" | sed 's|.*/||; s|:.*||')
+    file=$(echo "$img" | sed 's|.*/||; s|:.*||')
     echo "  pulling $img (linux/$2)"
     docker pull -q --platform "linux/$2" "$img" >/dev/null
-    echo "  saving  images/$name.tar"
-    docker save --platform "linux/$2" -o "$1/$name.tar" "$img"
+    echo "  saving  images/$file.tar"
+    docker save --platform "linux/$2" -o "$1/$file.tar" "$img"
   done
 }
 
