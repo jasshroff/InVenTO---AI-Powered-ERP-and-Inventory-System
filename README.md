@@ -35,6 +35,14 @@
 - **Node.js**: >= 20.x
 - **MongoDB**: Local installation or MongoDB Atlas account
 
+## 🏪 Installing at a store (Windows / Mac)
+
+Stores don't build anything: `installer/package.sh` turns a published CD build into
+`InVenTO-<version>-windows.zip` / `-mac.zip`; on the store's main PC unzip it and double-click
+**Install InVenTO**. It installs Docker Desktop if needed, gives the store its own secrets, starts
+InVenTO, sets up HTTPS for phones and the firewall, and schedules daily backups (with restore and
+update built in). Guide: [installer/README.md](installer/README.md).
+
 ## 🐳 Run with Docker (recommended)
 
 The only prerequisite is [Docker Desktop](https://www.docker.com/products/docker-desktop/).

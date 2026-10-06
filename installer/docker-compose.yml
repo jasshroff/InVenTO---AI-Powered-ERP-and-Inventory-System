@@ -1,0 +1,90 @@
+# InVenTO — store install (client PCs)
+#
+# Runs the images CD publishes to GitHub Container Registry; nothing is built and no source code is
+# shipped. The installer writes .env next to this file (image version, per-store secrets, TLS_HOSTS).
+# Only the web server is reachable from the shop network: it forwards /api, /api/ai and live updates
+# to the containers below, so the API, AI service and database are not published at all.
+#
+#   docker compose pull && docker compose up -d      (the installer does this for you)
+
+name: invento   # fixed project name: volumes are invento_mongo_data / invento_tls_data wherever this folder lives
+
+services:
+  mongodb:
+    image: mongo:7.0
+    restart: unless-stopped
+    volumes:
+      - mongo_data:/data/db
+    environment:
+      MONGO_INITDB_DATABASE: invento
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  backend:
+    image: ${INVENTO_IMAGE_PREFIX:-ghcr.io/jasshroff/invento}-backend:${INVENTO_VERSION:?set INVENTO_VERSION in .env (run the installer)}
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5001/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    environment:
+      MONGO_URI: mongodb://mongodb:27017/invento
+      PORT: 5001
+      NODE_ENV: production
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET missing from .env (run the installer)}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-24h}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://127.0.0.1:5173}
+      TZ: ${TZ:-Asia/Kolkata}
+      AI_SERVICE_URL: http://ai-service:8000
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_SMS_FROM: ${TWILIO_SMS_FROM:-}
+      TWILIO_WHATSAPP_FROM: ${TWILIO_WHATSAPP_FROM:-}
+      INVYOX_CLOUD_URL: ${INVYOX_CLOUD_URL:-}
+      INVYOX_CLOUD_PUBLIC_KEY: ${INVYOX_CLOUD_PUBLIC_KEY:-}
+      INVENTO_BACKUP_DIR: /backups
+      CONNECTOR_SECRET_KEY: ${CONNECTOR_SECRET_KEY:?CONNECTOR_SECRET_KEY missing from .env (run the installer)}
+      INVYOX_LICENCE_REQUIRED: ${INVYOX_LICENCE_REQUIRED:-true}
+    volumes:
+      - ./backups:/backups:ro   # read-only, so InvyoX's backup.verify check can confirm backups are readable
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+  ai-service:
+    image: ${INVENTO_IMAGE_PREFIX:-ghcr.io/jasshroff/invento}-ai-service:${INVENTO_VERSION:?set INVENTO_VERSION in .env (run the installer)}
+    restart: unless-stopped
+    environment:
+      MONGO_URI: mongodb://mongodb:27017/invento
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET missing from .env (run the installer)}
+      TZ: ${TZ:-Asia/Kolkata}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
+  frontend:
+    image: ${INVENTO_IMAGE_PREFIX:-ghcr.io/jasshroff/invento}-frontend:${INVENTO_VERSION:?set INVENTO_VERSION in .env (run the installer)}
+    restart: unless-stopped
+    ports:
+      - "${INVENTO_HTTP_PORT:-5173}:80"     # the app, for this PC and every counter / phone on the shop Wi-Fi
+      - "${INVENTO_HTTPS_PORT:-5443}:443"   # HTTPS for phones / tablets (camera scanning)
+    environment:
+      TLS_HOSTS: ${TLS_HOSTS:-}
+    volumes:
+      - tls_data:/etc/invento-tls   # the shop's local CA: keep it, or every phone must trust a new one
+    depends_on:
+      backend:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+
+volumes:
+  mongo_data:
+  tls_data:

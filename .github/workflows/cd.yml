@@ -1,6 +1,7 @@
 # Continuous delivery — when CI passes on main, build the four service images and publish them to
 # GitHub Container Registry (ghcr.io/<owner>/invento-<service>), tagged with the commit SHA and `latest`.
-# Deploy by pulling these tags on the target machine (see docs/CI_CD.md).
+# Store images are multi-arch (linux/amd64 for Windows / Intel PCs, linux/arm64 for Apple-silicon Macs);
+# installer/package.sh turns a published SHA into the Windows / Mac installer packages (see installer/README.md).
 name: CD
 
 on:
@@ -24,7 +25,7 @@ jobs:
     # Only after a successful CI run of a push to main (never for pull requests)
     if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60   # arm64 images build under QEMU emulation
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +34,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.service != 'cloud'
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -43,15 +46,30 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/invento-${{ matrix.service }}
+          # Tag with the commit that was built: for workflow_run events github.sha is main's newest commit
           tags: |
-            type=sha,format=long,prefix=
+            type=raw,value=${{ github.event.workflow_run.head_sha || github.sha }}
             type=raw,value=latest
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
           context: ./${{ matrix.service }}
           push: true
+          # InvyoX Cloud is hosted by InvyoX (amd64); store services also run on Apple-silicon Macs
+          platforms: ${{ matrix.service == 'cloud' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  # Windows / Mac installer packages for exactly the commit just published, as a GitHub Release
+  release:
+    name: Release
+    needs: publish
+    permissions:
+      contents: write
+      packages: read
+      actions: read
+    uses: ./.github/workflows/release.yml
+    with:
+      version: ${{ github.event.workflow_run.head_sha || github.sha }}

@@ -1,0 +1,150 @@
+# Release — turns a published CD build into a GitHub Release with the store installer packages
+# (installer/package.sh): InVenTO-<sha>-windows.zip and InVenTO-<sha>-mac.zip.
+#
+# Runs automatically at the end of every CD run on main (online packages), or by hand from
+# Actions → Release → Run workflow, e.g. to add the offline packages (images bundled) to a release.
+#
+# Repository variables (Settings → Secrets and variables → Actions → Variables), both optional:
+#   INVYOX_CLOUD_URL         InvyoX Cloud origin baked into the packages; without it the installer asks at each store
+#   INVYOX_CLOUD_PUBLIC_KEY  InvyoX command-signing public key (the whole PEM) pinned on every store
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Commit SHA of a published CD build (blank = the newest one)
+        type: string
+        required: false
+      offline:
+        description: Also build offline packages (images bundled, ~1.5 GB each)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write    # create the release and its tag
+  packages: read     # check / pull the images on ghcr.io
+  actions: read      # find the newest successful CD run
+
+concurrency:
+  group: release-${{ inputs.version || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Package and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CLOUD_URL: ${{ vars.INVYOX_CLOUD_URL }}
+      CLOUD_KEY: ${{ vars.INVYOX_CLOUD_PUBLIC_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Resolve version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          VERSION="$INPUT_VERSION"
+          if [ -z "$VERSION" ]; then
+            VERSION=$(gh run list --workflow CD --branch main --status success --limit 1 --json headSha -q '.[0].headSha')
+          fi
+          [ -n "$VERSION" ] || { echo "::error::No version given and no successful CD run found"; exit 1; }
+          VERSION=$(git rev-parse "$VERSION^{commit}")   # accept a short SHA too
+          for s in backend frontend ai-service; do
+            docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/invento-$s:$VERSION" >/dev/null \
+              || { echo "::error::invento-$s:$VERSION isn't published (CD hasn't built this commit)"; exit 1; }
+          done
+          SHORT=${VERSION:0:7}
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "short=$SHORT" >> "$GITHUB_OUTPUT"
+          echo "tag=v$(git show -s --format=%cd --date=format:%Y.%m.%d "$VERSION")-$SHORT" >> "$GITHUB_OUTPUT"
+
+      - name: Package arguments
+        id: args
+        run: |
+          ARGS="--version ${{ steps.v.outputs.version }} --prefix ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/invento"
+          if [ -n "$CLOUD_URL" ]; then ARGS="$ARGS --cloud-url $CLOUD_URL"; fi
+          if [ -n "$CLOUD_KEY" ]; then
+            printf '%s\n' "$CLOUD_KEY" > "$RUNNER_TEMP/invyox-signing.pub.pem"
+            ARGS="$ARGS --cloud-key-file $RUNNER_TEMP/invyox-signing.pub.pem"
+          fi
+          echo "args=$ARGS" >> "$GITHUB_OUTPUT"
+
+      - name: Online packages
+        run: |
+          ./installer/package.sh ${{ steps.args.outputs.args }}
+          mkdir -p out && mv installer/dist/*.zip out/
+
+      # Offline packages carry images for another CPU type, which needs the containerd image store
+      - name: Enable containerd image store
+        if: inputs.offline
+        run: |
+          sudo sh -c 'cfg=/etc/docker/daemon.json; [ -s $cfg ] || echo "{}" > $cfg; jq ".features.\"containerd-snapshotter\" = true" $cfg > $cfg.new && mv $cfg.new $cfg'
+          sudo systemctl restart docker
+          docker info -f '{{ .DriverStatus }}'
+
+      - name: Offline packages
+        if: inputs.offline
+        run: |
+          S=${{ steps.v.outputs.short }}
+          ./installer/package.sh ${{ steps.args.outputs.args }} --offline
+          mv "installer/dist/InVenTO-$S-windows.zip" "out/InVenTO-$S-windows-offline.zip"
+          mv "installer/dist/InVenTO-$S-mac.zip" "out/InVenTO-$S-mac-offline.zip"
+          docker system prune -af >/dev/null
+          ./installer/package.sh ${{ steps.args.outputs.args }} --offline --only mac --mac-arch amd64
+          mv "installer/dist/InVenTO-$S-mac.zip" "out/InVenTO-$S-mac-intel-offline.zip"
+
+      - name: Publish release
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+          SHORT: ${{ steps.v.outputs.short }}
+        run: |
+          ls -lh out
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/*.zip --clobber
+            exit 0
+          fi
+          if [ -n "$CLOUD_URL" ]; then CLOUD_NOTE="InvyoX Cloud: \`$CLOUD_URL\`."
+          else CLOUD_NOTE="No InvyoX Cloud address is built in: the installer asks for it at each store."; fi
+          cat > notes.md <<EOF
+          ## Install at a store
+
+          Download the package for the store's main PC, unzip it, then:
+
+          * **Windows**: double-click **Install InVenTO.cmd** (SmartScreen: *More info → Run anyway*).
+          * **Mac**: right-click **Install InVenTO.command → Open**.
+
+          | Package | For |
+          |---|---|
+          | \`InVenTO-$SHORT-windows.zip\` | Windows 10/11 with internet |
+          | \`InVenTO-$SHORT-mac.zip\` | Mac (Apple silicon or Intel) with internet |
+          | \`*-offline.zip\` (when attached) | No or slow internet: images included, no token needed |
+
+          Online packages download the images from GitHub Container Registry, which is private: the
+          installer asks once for a GitHub token with only \`read:packages\`. $CLOUD_NOTE
+          Full guide: [installer/README.md](https://github.com/$GITHUB_REPOSITORY/blob/$VERSION/installer/README.md).
+
+          Updating a store: run the new package's installer on the main PC (it backs up first).
+          Rolling back: run the previous release's installer.
+
+          EOF
+          PREV=$(gh release list --limit 1 --exclude-drafts --json tagName -q '.[0].tagName')
+          gh release create "$TAG" out/*.zip --target "$VERSION" --title "InVenTO $TAG" \
+            --notes-file notes.md --generate-notes ${PREV:+--notes-start-tag "$PREV"} --latest

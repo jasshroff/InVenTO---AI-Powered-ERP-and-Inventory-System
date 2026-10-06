@@ -4,7 +4,7 @@
 
 | Workflow | Runs on | What it does |
 |---|---|---|
-| **CI** (`ci.yml`) | every push to **every branch**, every pull request | **Backend**: install backend + cloud, protocol files identical, typecheck, build, all tests against a MongoDB 7 service (unit, add-ons, end-to-end with InvyoX Cloud). **Cloud**: typecheck, build, console script parses, tests. **Frontend**: typecheck + production build; ESLint reported but not blocking (existing debt). **AI service**: install requirements, compile all modules. **Docker build** of all four images (after the jobs above). |
+| **CI** (`ci.yml`) | every push to **every branch**, every pull request | **Backend**: install backend + cloud, protocol files identical, typecheck, build, all tests against a MongoDB 7 service (unit, add-ons, end-to-end with InvyoX Cloud). **Cloud**: typecheck, build, console modules parse (no inline script), tests. **Frontend**: typecheck + production build, tests; ESLint reported but not blocking (existing debt). **AI service**: install requirements, compile all modules. **Docker build** of all four images (after the jobs above). |
 | **Security** (`security.yml`) | every push to every branch, every pull request, **weekly** (Mon 08:00 IST) | **Secret scan**: gitleaks (checksum-verified) over the full git history and the checked-out files. **Dependency audit**: `npm audit --omit=dev --audit-level=high` for backend, cloud, frontend + `pip-audit` for the AI service. **Code scan (Semgrep)**: `p/ci` rules, high-severity findings fail. |
 | **CD** (`cd.yml`) | after **CI succeeds on a push to `main`** (or run manually) | Builds and pushes `ghcr.io/<owner>/invento-{backend,frontend,ai-service,cloud}` tagged with the commit SHA and `latest`. |
 | **Dependabot** (`dependabot.yml`) | weekly | Update PRs for npm (backend, cloud, frontend), pip, Docker base images and GitHub Actions — each goes through CI + Security. |
@@ -30,10 +30,13 @@ service container (each run uses its own databases and drops them afterwards).
 
 ### Deploying a published build
 
-On the target machine (after `docker login ghcr.io`), point the compose services at the published
-images instead of `build:` — e.g. `image: ghcr.io/jasshroff/invento-backend:<commit-sha>` — then
-`docker compose pull && docker compose up -d`. Use the commit SHA tag for repeatable deploys and
-roll back by deploying the previous SHA.
+Stores: after publishing, CD calls the **Release** workflow (`release.yml`), which builds the
+installer packages for that exact commit and attaches them to a GitHub Release `v<date>-<sha7>`.
+Run *Release* by hand to add offline packages or re-release an older build. Install from a release
+on the store PC; see [installer/README.md](../installer/README.md). `installer/docker-compose.yml` uses
+`image: ghcr.io/<owner>/invento-<service>:${INVENTO_VERSION}` instead of `build:`, so an update is
+a new package (it backs up first) and a rollback is the previous package. Store images are built for
+`linux/amd64` and `linux/arm64` (Apple-silicon Macs); the InvyoX Cloud image only for `linux/amd64`.
 
 ## Branch rules (GitHub repository rulesets)
 
