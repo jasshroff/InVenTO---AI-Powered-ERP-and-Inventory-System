@@ -80,8 +80,10 @@ jobs:
         run: npm run lint
       - name: Build
         run: npm run build
-      - name: Console script parses
-        run: node -e "const t=require('fs').readFileSync('public/index.html','utf8');new Function(t.split('<script>')[1].split('</script>')[0])"
+      - name: Console modules parse (no inline script — strict CSP)
+        run: |
+          ! grep -q '<script>' public/index.html
+          for f in public/js/*.mjs public/js/views/*.mjs; do node --check "$f"; done
       - name: Tests
         run: npm test
 
@@ -102,6 +104,8 @@ jobs:
       - run: npm ci
       - name: Typecheck + production build
         run: npm run build
+      - name: Tests
+        run: npm test
       - name: Lint (report only — existing debt, see docs/CI_CD.md)
         continue-on-error: true
         run: npx eslint . || echo "::warning title=ESLint::Lint findings exist (not blocking yet)"
