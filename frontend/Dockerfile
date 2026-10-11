@@ -1,5 +1,5 @@
 # ---- Build stage: bundle the React app ----
-FROM node:20-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /usr/src/app
 COPY package*.json ./
 RUN npm ci
