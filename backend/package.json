@@ -17,7 +17,7 @@
     "bcryptjs": "^2.4.3",
     "bwip-js": "^4.5.1",
     "cors": "^2.8.5",
-    "dotenv": "^16.6.1",
+    "dotenv": "^18.0.6",
     "express": "^4.21.2",
     "jsonwebtoken": "^9.0.2",
     "mongodb": "^7.1.1",
