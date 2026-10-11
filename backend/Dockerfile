@@ -1,5 +1,5 @@
 # ---- Build stage: compile TypeScript ----
-FROM node:20-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /usr/src/app
 COPY package*.json ./
 RUN npm ci
@@ -8,7 +8,7 @@ COPY src ./src
 RUN npm run build
 
 # ---- Runtime stage: production deps + compiled JS only ----
-FROM node:20-alpine
+FROM node:25-alpine
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
 COPY package*.json ./
