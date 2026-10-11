@@ -1,5 +1,5 @@
 # InvyoX Cloud Support Bridge + Support Console
-FROM node:20-alpine AS build
+FROM node:25-alpine AS build
 WORKDIR /usr/src/app
 COPY package*.json ./
 RUN npm ci
@@ -7,7 +7,7 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
 
-FROM node:20-alpine
+FROM node:25-alpine
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
 COPY package*.json ./
